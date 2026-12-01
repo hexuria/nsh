@@ -1339,6 +1339,9 @@ enum Message {
         url: String,
         handled: bool,
     },
+    /// The app's JS timers wait (`true`) or run again
+    /// ([`EngineControl::set_suspended`]).
+    Suspend(bool),
     /// Moves a manual clock forward by this much, then calls back.
     Advance(std::time::Duration, Box<dyn FnOnce() + Send>),
     /// Runs what is queued and due now, then calls back with whether the
@@ -1619,6 +1622,16 @@ impl EngineControl {
     /// stops). Measuring costs nothing while no monitor is installed.
     pub fn set_perf_monitor(&self, monitor: Option<Arc<perf::PerfMonitor>>) {
         let _ = self.tx.send(Message::Perf(monitor));
+    }
+
+    /// Holds the app's JS timers (`setTimeout`, `setInterval`) while
+    /// `suspended`, as a browser holds a background tab's: an app nobody
+    /// can see (scrolled away, covered, in a hidden pane) stops its game
+    /// loops and polls. Input, requests and the components' tasks still
+    /// run; display frames are the platform's to hold. Resumed, what came
+    /// due meanwhile runs once (an interval goes on from then).
+    pub fn set_suspended(&self, suspended: bool) {
+        let _ = self.tx.send(Message::Suspend(suspended));
     }
 
     /// Sets the embedding app's design tokens (`nsh-base`'s theme's),
@@ -2321,6 +2334,7 @@ impl<M: TextEngine + 'static> Driver<M> {
             core,
             js_tokens,
             frame_requested: false,
+            suspended: false,
             ops: Vec::new(),
             binds: Vec::new(),
             events: Vec::new(),
@@ -2542,7 +2556,10 @@ impl<M: TextEngine + 'static> Driver<M> {
     /// is due, on the engine's clock.
     fn due(&self) -> Option<Instant> {
         [
-            self.script.as_ref().and_then(Script::next_timer),
+            self.script
+                .as_ref()
+                .filter(|_| !self.state.suspended)
+                .and_then(Script::next_timer),
             self.state.next_scroll_event(),
             self.state.next_mouse_move(),
             self.state.core.next_task_timer(),
@@ -2738,7 +2755,9 @@ impl<M: TextEngine + 'static> Driver<M> {
             for update in hot {
                 script.hot_update(update, &**sink);
             }
-            script.run_timers(nsh_core::time::now());
+            if !state.suspended {
+                script.run_timers(nsh_core::time::now());
+            }
             script.run_system();
         }
         state.core.run_component_tasks();
@@ -2900,6 +2919,8 @@ struct State<M: TextEngine> {
     app_locale: Option<nsh_core::platform::Locale>,
     /// A display frame was requested and has not begun yet.
     frame_requested: bool,
+    /// JS timers wait ([`EngineControl::set_suspended`]).
+    suspended: bool,
     ops: Vec<Op>,
     /// List render requests not yet sent to JS.
     binds: Vec<ListBind>,
@@ -3754,6 +3775,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
         canvas_render: env.canvas_render,
         share: env.share,
         auth_session: env.auth_session,
+        device_auth: env.device_auth,
         file_requests: env.file_requests,
         speech: env.speech,
         notifications: env.notifications,
@@ -3765,6 +3787,8 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
         web_views: env.web_views,
         webview_requests: env.webview_requests,
         shaders: env.shaders,
+        tray: env.tray,
+        global_menu: env.global_menu,
     }
 }
 
@@ -3930,6 +3954,9 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
             if state.trace {
                 log::info!(target: "nsh::perf", "event {event:?} on view {id}");
             }
+            if let Some(monitor) = &state.perf {
+                monitor.note_cause(format!("{event:?} on view {id}"));
+            }
             // Mouse moves wait for the frame, the latest per view; any other
             // event comes after the moves before it (a view hears where the
             // mouse went before it hears it leave). A drag on the desktops
@@ -4067,6 +4094,7 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
             state.resized = Some(size);
         }
         Message::Wake => {}
+        Message::Suspend(suspended) => state.suspended = suspended,
         Message::Environment(mut env) => {
             state.pinned.apply(&mut env);
             drawn_shaders(&mut env, state.shaders_unavailable);

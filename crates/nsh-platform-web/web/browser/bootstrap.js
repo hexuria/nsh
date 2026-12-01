@@ -5422,6 +5422,7 @@
 			fields.colorScheme.set(scheme === "system" ? systemScheme : scheme);
 		};
 		const device = {
+			deviceAuthAvailable: () => "none",
 			horizontalSizeClass: () => fields.horizontalSizeClass(),
 			verticalSizeClass: () => fields.verticalSizeClass(),
 			windowSize: () => fields.window(),
@@ -6357,10 +6358,14 @@
 			windowState: () => null,
 			displays: () => [],
 			Menu: {
+				inGlobalMenu: () => false,
 				setApplicationMenu() {},
 				popup: () => Promise.resolve()
 			},
-			Tray: { set() {} },
+			Tray: {
+				available: () => false,
+				set() {}
+			},
 			GlobalShortcut: {
 				register: () => Promise.resolve(false),
 				unregister() {},

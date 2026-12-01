@@ -287,16 +287,20 @@ pub(super) fn executor() -> Rc<Executor> {
     with_data(|d| d.ambient.executor.clone()).expect("the core sets the executor")
 }
 
-fn act(action: Action) {
+pub(super) fn act(action: Action) {
     executor().act(action);
 }
 
 /// [`act`] while the engine runs Rust code, else nothing: for cleanups and
-/// handles that may outlive it.
-pub(super) fn act_if_running(action: Action) {
+/// handles that may outlive it. Returns whether the action was handed to
+/// the engine.
+pub(super) fn act_if_running(action: Action) -> bool {
     if let Some(executor) = super::reactive::try_with_data(|d| d.ambient.executor.clone()).flatten()
     {
         executor.act(action);
+        true
+    } else {
+        false
     }
 }
 
@@ -474,6 +478,20 @@ pub(crate) fn has_tab_bar() -> bool {
     with_data(|d| d.ambient.env.as_ref().map(|e| e.env))
         .expect("the core sets the environment")
         .with_untracked(|e| matches!(e.os, Os::Ios | Os::Android) && e.tab_bar)
+}
+
+/// What the device can unlock with now, without subscribing.
+pub(crate) fn device_auth_available() -> crate::element::DeviceAuthKind {
+    with_data(|d| d.ambient.env.as_ref().map(|e| e.env))
+        .expect("the core sets the environment")
+        .with_untracked(|e| e.device_auth)
+}
+
+/// [`device_auth_available`] where an engine runs, else `None`.
+pub(crate) fn try_device_auth_available() -> Option<crate::element::DeviceAuthKind> {
+    super::reactive::try_with_data(|d| d.ambient.env.as_ref().map(|e| e.env))
+        .flatten()
+        .map(|env| env.with_untracked(|e| e.device_auth))
 }
 
 /// [`os`] where an engine runs (its thread, while it runs Rust code),
@@ -1751,10 +1769,30 @@ pub fn on_key(keystroke: &str, handler: impl Fn(&str) + 'static) {
 /// As [`on_key`].
 #[track_caller]
 pub fn on_key_with(keystroke: &str, options: KeyOptions, handler: impl Fn(&str) + 'static) {
+    bind_key(keystroke, options, false, handler);
+}
+
+/// [`on_key_with`] for a keystroke the system's menus keep (Hide, Hide
+/// Others, Minimize, Full Screen): the key monitor sees it before the
+/// menus, so the binding takes it from them. The app clears the menu
+/// item's key equivalent itself. Quitting stays the system's.
+///
+/// # Panics
+///
+/// On a keystroke that is not one, or the quit keystroke.
+#[track_caller]
+pub fn on_key_claiming(keystroke: &str, options: KeyOptions, handler: impl Fn(&str) + 'static) {
+    bind_key(keystroke, options, true, handler);
+}
+
+#[track_caller]
+fn bind_key(keystroke: &str, options: KeyOptions, claim: bool, handler: impl Fn(&str) + 'static) {
     let os = os();
     let parsed = crate::keymap::Keystroke::parse_with(keystroke, apple_keys())
         .unwrap_or_else(|e| panic!("on_key: {e}"));
-    if let Some(why) = parsed.reserved(os) {
+    if let Some(why) = parsed.reserved(os)
+        && (!claim || why == "it quits the app")
+    {
         panic!("on_key: {keystroke:?} cannot be bound: {why}");
     }
     let owner = Owner::current();

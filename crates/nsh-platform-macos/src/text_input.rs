@@ -845,6 +845,13 @@ impl Ctx {
             }
             return true;
         }
+        // Up and Down report their key (a list under a field moves its
+        // selection with them); AppKit still moves the caret.
+        if command == sel!(moveUp:) {
+            self.key_press("ArrowUp");
+        } else if command == sel!(moveDown:) {
+            self.key_press("ArrowDown");
+        }
         // Backspace in an empty input deletes nothing, so no change
         // reports it.
         if command == sel!(deleteBackward:)
@@ -1687,6 +1694,30 @@ define_class!(
         }
     }
 );
+
+/// The view in input pad `pad` that a secondary press at `at` (in the pad's
+/// superview's coordinates, as `hitTest:` takes) goes to when the input
+/// takes no pointer ([`crate::input::hidden_field_at`]): the editor's, at
+/// the nearest point inside it, as [`InputPad::forward`] moves a press
+/// beside it. The field's line is shorter than an input sized as a whole
+/// row of cells, and a right press on the pad itself would find no menu.
+pub(crate) fn editor_at(pad: &NSView, at: NSPoint) -> Option<Retained<NSView>> {
+    let pad = pad.downcast_ref::<InputPad>()?;
+    let editor = pad.subviews().lastObject()?;
+    let outer = crate::view::superview(pad)?;
+    let p = pad.convertPoint_fromView(at, Some(&outer));
+    let f = editor.frame();
+    if f.size.width < 2.0 || f.size.height < 2.0 {
+        return None;
+    }
+    let inside = NSPoint::new(
+        p.x.clamp(f.origin.x + 1.0, f.origin.x + f.size.width - 1.0),
+        p.y.clamp(f.origin.y + 1.0, f.origin.y + f.size.height - 1.0),
+    );
+    let me: &NSView = pad;
+    pad.hitTest(pad.convertPoint_toView(inside, Some(&outer)))
+        .filter(|t| &**t != me)
+}
 
 impl InputPad {
     fn create(mtm: MainThreadMarker) -> Retained<NSView> {
@@ -3294,11 +3325,15 @@ pub fn editing_in(root: &NshView) -> bool {
         .is_some_and(|text| text.isDescendantOf(root))
 }
 
-/// `setSelection` (UTF-16 offsets).
-pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
+/// `setSelection` (UTF-16 offsets), dropped when the user edited the
+/// input since the count the write was made against, as a stale value is.
+pub(crate) fn set_selection(view: &NshView, start: u32, end: u32, count: u32) {
     let Some(input) = view.state().input.clone() else {
         return;
     };
+    if count < input.count.get() {
+        return;
+    }
     let selected = input.editor.borrow().select(start, end);
     if !selected {
         // A field only has a selection while it is edited.

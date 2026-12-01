@@ -30,6 +30,7 @@ use objc2_foundation::{
 
 use crate::{
     image::{AssetBase, AssetReader},
+    keymap::KeyPrecedence,
     surface::Surface,
 };
 
@@ -181,6 +182,13 @@ pub struct AppOptions {
     /// which has no Dock icon, shows it itself: from its tray, say). Quit
     /// still stops the app. Only used by [`run_app`]; defaults to false.
     pub keep_alive_on_close: bool,
+    /// Brings the app to the front when [`run_app`] opens its window: the
+    /// app becomes active and its window takes the keyboard. True by
+    /// default. False opens the window without taking focus from the app
+    /// in use: the app is not activated and its window is ordered front
+    /// without becoming key, as a test run or an automated session wants.
+    /// Reopening the app from the Dock still brings its window forward.
+    pub activate: bool,
     /// The native components apps can use (`nsh/native`); shared by the
     /// views made with these options. See [`AppView::register_component`].
     pub components: crate::native::Components,
@@ -266,6 +274,7 @@ impl Default for AppOptions {
             background: false,
             activation_policy: ActivationPolicy::Regular,
             keep_alive_on_close: false,
+            activate: true,
             components: Default::default(),
             appearance: Appearance::System,
             fps: false,
@@ -443,6 +452,15 @@ impl AppView {
         self.options.borrow().host.clone()
     }
 
+    /// Hears the errors of the apps this view runs, on the main thread
+    /// after they are logged: an uncaught exception or rejection, a load
+    /// that failed, a budget the app ran over ([`AppOptions::limits`]). An
+    /// embedding app shows them in its own UI. One handler; setting another
+    /// replaces it (in development, the error panel's).
+    pub fn set_error_handler(&self, handler: impl Fn(&str) + 'static) {
+        self.surface.set_error_handler(Box::new(handler));
+    }
+
     /// The VM limits ([`AppOptions::limits`]) of the apps loaded from now
     /// on: the JS heap, the stack, the time budgets of loading and of every
     /// other call into JS, and the quotas (nodes, ops). The running app
@@ -517,6 +535,29 @@ impl AppView {
     /// created from now on.
     pub fn register_component(&self, name: &str, factory: crate::native::ComponentFactory) {
         self.surface.native.components().register(name, factory);
+    }
+
+    /// How the app's keyboard shortcuts (`nsh/keymap`) stand with those of
+    /// the surfaces around it, when this view is hosted in another app's
+    /// views (a native component's): by the focus (the default), ahead of
+    /// them wherever the focus is in the window, or after them.
+    pub fn set_key_precedence(&self, precedence: KeyPrecedence) {
+        crate::keymap::set_precedence(&self.surface, precedence);
+    }
+
+    /// The keys the surfaces around this view keep while it comes first
+    /// ([`KeyPrecedence::First`]): a way out of the app (closing it, going
+    /// back) that its bindings and focused text inputs never take.
+    pub fn set_host_keys(&self, keys: Vec<nsh_core::keymap::Keystroke>) {
+        crate::keymap::set_host_keys(&self.surface, keys);
+    }
+
+    /// Gives the keyboard focus to the app (its root view) in the window
+    /// it is in; false when it is in none.
+    pub fn focus(&self) -> bool {
+        let root = self.surface.root.ns();
+        root.window()
+            .is_some_and(|w| w.makeFirstResponder(Some(root)))
     }
 
     /// Shows (or hides) the performance monitor: a panel at the top right
@@ -594,6 +635,16 @@ impl AppView {
         Ok(())
     }
 
+    /// Holds the app while nobody can see it (`true`), as a browser holds
+    /// a background tab: no display frames reach it (`requestAnimationFrame`
+    /// waits) and its JS timers wait, so a game loop or a poll stops
+    /// costing CPU. Input, requests and what is mounted stay; an app
+    /// loaded meanwhile starts held. `false` runs it again: what came due
+    /// meanwhile runs once.
+    pub fn set_paused(&self, paused: bool) {
+        self.surface.set_paused(paused);
+    }
+
     /// Stops the app.
     pub fn stop(&self) {
         self.surface.stop();
@@ -643,6 +694,9 @@ struct Running {
     /// It runs in the background ([`AppOptions::background`]).
     #[cfg(feature = "dev")]
     background: bool,
+    /// How it shows its window ([`AppOptions::activate`]).
+    #[cfg(feature = "dev")]
+    show: Launch,
     /// A development host's window, made before its app's options came: it
     /// shows when the app comes (unless they say it starts hidden) or an
     /// error does ([`dev_app_came`], [`dev_error_shown`]).
@@ -677,9 +731,10 @@ impl QuitRequests {
     }
 }
 
-/// Shows the standalone app's window as it launches: key, the app active,
-/// or, in the background, in front without activating the app.
-fn show_launched(window: &NSWindow, surface: &Surface, background: bool) {
+/// Shows the standalone app's window as it launches: key, the app active
+/// (unless [`AppOptions::activate`] is off: then only in front), or, in the
+/// background, in front without activating the app.
+fn show_launched(window: &NSWindow, surface: &Surface, background: bool, show: Launch) {
     if background {
         // Shown without activating the app (it never is: its window is
         // never key, and the test agent's input goes to it directly).
@@ -689,9 +744,15 @@ fn show_launched(window: &NSWindow, surface: &Surface, background: bool) {
         // keyboard, which the test agent's keys go to.
         crate::window::became_key(surface, window);
     } else {
-        window.makeKeyAndOrderFront(None);
+        if show.make_key {
+            window.makeKeyAndOrderFront(None);
+        } else {
+            window.orderFront(None);
+        }
         window.makeFirstResponder(Some(surface.root.ns()));
-        NSApplication::sharedApplication(surface.mtm).activate();
+        if show.activate {
+            NSApplication::sharedApplication(surface.mtm).activate();
+        }
     }
 }
 
@@ -699,12 +760,13 @@ fn show_launched(window: &NSWindow, surface: &Surface, background: bool) {
 /// development host holds it unshown: taken (it shows now), with whether
 /// the app runs in the background.
 #[cfg(feature = "dev")]
-fn take_held(surface: &Surface) -> Option<(Retained<NSWindow>, bool)> {
+fn take_held(surface: &Surface) -> Option<(Retained<NSWindow>, bool, Launch)> {
     RUNNING.with(|running| {
         let running = running.try_borrow().ok()?;
         let running = running.as_ref()?;
         let ours = std::ptr::eq(&**running.view.surface(), surface);
-        (ours && running.held.replace(false)).then(|| (running.window.clone(), running.background))
+        (ours && running.held.replace(false))
+            .then(|| (running.window.clone(), running.background, running.show))
     })
 }
 
@@ -713,11 +775,11 @@ fn take_held(surface: &Surface) -> Option<(Retained<NSWindow>, bool)> {
 /// options came, shows as the app's package would show it.
 #[cfg(feature = "dev")]
 pub(crate) fn dev_app_came(surface: &Surface, visible: bool) {
-    let Some((window, background)) = take_held(surface) else {
+    let Some((window, background, show)) = take_held(surface) else {
         return;
     };
     if visible {
-        show_launched(&window, surface, background);
+        show_launched(&window, surface, background, show);
         crate::window::main_shown(surface);
     } else {
         log::info!("the main window starts hidden (nsh.json window.defaultVisible: false)");
@@ -738,10 +800,10 @@ pub(crate) fn dev_error_shown(surface: &Surface) {
         }
         let held = running.held.replace(false);
         let hidden = !running.window.isVisible() && !running.window.isMiniaturized();
-        (held || hidden).then(|| (running.window.clone(), running.background))
+        (held || hidden).then(|| (running.window.clone(), running.background, running.show))
     });
-    if let Some((window, background)) = hidden {
-        show_launched(&window, surface, background);
+    if let Some((window, background, show)) = hidden {
+        show_launched(&window, surface, background, show);
         crate::window::main_shown(surface);
     }
 }
@@ -826,6 +888,34 @@ define_class!(
     struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
+
+    impl Delegate {
+        /// Shows or hides the running view's performance monitor
+        /// ([`AppView::set_fps_monitor`]): an action an app's menu or key
+        /// binding sends (`toggleFpsMonitor:`), so it runs on the main
+        /// thread the view lives on.
+        #[unsafe(method(toggleFpsMonitor:))]
+        fn toggle_fps_monitor(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            let view = RUNNING.with(|r| r.borrow().as_ref().map(|r| r.view.clone()));
+            if let Some(view) = view {
+                let shown = view.fps.borrow().is_some();
+                view.set_fps_monitor(!shown);
+            }
+        }
+
+        /// Forgets the performance monitor's readings so far (the trace's
+        /// red spikes, the p95s) and marks the jank log
+        /// (`clearFpsMonitor:`).
+        #[unsafe(method(clearFpsMonitor:))]
+        fn clear_fps_monitor(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            let view = RUNNING.with(|r| r.borrow().as_ref().map(|r| r.view.clone()));
+            if let Some(view) = view
+                && let Some(hud) = view.fps.borrow().as_ref()
+            {
+                hud.clear();
+            }
+        }
+    }
 
     unsafe impl NSApplicationDelegate for Delegate {
         // Before launching finishes, or a press that starts the app is lost.
@@ -1260,6 +1350,25 @@ fn name_app(name: &str) {
     }
 }
 
+/// How [`run_app`] shows its window ([`AppOptions::activate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Launch {
+    /// Makes the window key as it is ordered front.
+    make_key: bool,
+    /// Activates the app.
+    activate: bool,
+}
+
+impl Launch {
+    /// How `options` show the window: key and active, or only in front.
+    fn of(options: &AppOptions) -> Launch {
+        Launch {
+            make_key: options.activate,
+            activate: options.activate,
+        }
+    }
+}
+
 /// Runs `source` in a window until it is closed. Must be called on the
 /// main thread. By default closing the window stops the engine and returns;
 /// `keep_alive_on_close` retains the same engine until Quit or [`quit_app`].
@@ -1376,7 +1485,12 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     // app runs in it, unseen, until it shows it (a tray app).
     let shown = !held && launch.visible_at_launch();
     if shown {
-        show_launched(&window, view.surface(), options.background);
+        show_launched(
+            &window,
+            view.surface(),
+            options.background,
+            Launch::of(&options),
+        );
     } else if !held {
         log::info!("the main window starts hidden (nsh.json window.defaultVisible: false)");
     }
@@ -1390,6 +1504,8 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
             quit_requests: QuitRequests::default(),
             #[cfg(feature = "dev")]
             background: options.background,
+            #[cfg(feature = "dev")]
+            show: Launch::of(&options),
             #[cfg(feature = "dev")]
             held: Cell::new(held),
         })
@@ -1467,7 +1583,7 @@ mod tests {
     use objc2_app_kit::NSApplicationActivationPolicy;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-    use super::{ActivationPolicy, AppOptions, activation_policy, secondary};
+    use super::{ActivationPolicy, AppOptions, Launch, activation_policy, secondary};
 
     /// The app's policy, unless it runs in the background, which never
     /// activates it.
@@ -1509,5 +1625,31 @@ mod tests {
         assert_eq!(secondary(&[primary, built_in]), Some(1));
         assert_eq!(secondary(&[primary, primary, built_in]), Some(2));
         assert_eq!(secondary(&[primary, primary]), None);
+    }
+
+    /// An app activates and makes its window key on launch unless its
+    /// options turn activation off; then it only orders the window front.
+    #[test]
+    fn launch_activates_unless_options_turn_it_off() {
+        let options = AppOptions::default();
+        assert!(options.activate);
+        assert_eq!(
+            Launch::of(&options),
+            Launch {
+                make_key: true,
+                activate: true
+            }
+        );
+        let options = AppOptions {
+            activate: false,
+            ..AppOptions::default()
+        };
+        assert_eq!(
+            Launch::of(&options),
+            Launch {
+                make_key: false,
+                activate: false
+            }
+        );
     }
 }

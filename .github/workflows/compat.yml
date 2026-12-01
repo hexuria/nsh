@@ -111,6 +111,11 @@ jobs:
         with:
           repository: longbridge/nsh-compat
           path: nsh-compat
+          # nsh-compat's main follows longbridge/nsh's main. A fork that is
+          # behind it checks against the nsh-compat commit whose NSH it
+          # builds (this one takes Taffy 0.16, text-pretty and the new
+          # TouchPoint fields). Move the pin when the fork takes upstream.
+          ref: ${{ github.repository != 'longbridge/nsh' && '0d67fb650d5891797c95f121126ba6ee14894899' || '' }}
 
       # QuickJS is C (bindgen needs libclang).
       - name: Install clang

@@ -391,7 +391,14 @@ final class InputBox extends FrameLayout implements Node {
                 }
             });
         }
-        edit.setHighlightColor(hasSelectionColor ? (selectionColor & 0x00ffffff) | 0x55000000 : 0x5533b5e5);
+        // A fully transparent color stays transparent: an input drawing
+        // its selection itself (a one-time-code input's cells) asks for
+        // that, and forcing the default alpha onto it painted a highlight
+        // over the hidden glyphs, which do not sit where the cells do.
+        // Anything else keeps the default alpha, as before.
+        int selectionAlpha = (selectionColor >>> 24) == 0 ? 0 : 0x55;
+        edit.setHighlightColor(hasSelectionColor
+                ? (selectionColor & 0x00ffffff) | (selectionAlpha << 24) : 0x5533b5e5);
         boolean first = !configured;
         configured = true;
         if (first && autoFocus) post(this::focus);
@@ -537,9 +544,24 @@ final class InputBox extends FrameLayout implements Node {
             super(target, true);
         }
 
+        /** The composing span as the text itself has it. */
+        private CharSequence composingInText() {
+            Editable current = edit.getText();
+            int start = current == null ? -1 : BaseInputConnection.getComposingSpanStart(current);
+            int end = current == null ? -1 : BaseInputConnection.getComposingSpanEnd(current);
+            if (start < 0 || end < 0) return null;
+            int first = Math.min(start, end), last = Math.max(start, end);
+            return last <= current.length() ? current.subSequence(first, last) : null;
+        }
+
+        private CharSequence composingBefore() {
+            return Composition.before(composingInText(), composing);
+        }
+
         @Override
         public boolean setComposingText(CharSequence text, int position) {
-            int before = composing == null ? 0 : composing.length();
+            CharSequence was = composingBefore();
+            int before = was == null ? 0 : was.length();
             if (text.length() > before) key(text.subSequence(text.length() - 1, text.length()).toString());
             else if (text.length() < before) key("Backspace");
             composing = text;
@@ -565,9 +587,8 @@ final class InputBox extends FrameLayout implements Node {
 
         @Override
         public boolean commitText(CharSequence text, int position) {
-            String added = text.toString();
             // Committing the word being composed adds only what is new.
-            if (composing != null && added.startsWith(composing.toString())) added = added.substring(composing.length());
+            String added = Composition.committedAddition(composingBefore(), text);
             composing = null;
             if (added.equals("\n")) key("Enter");
             else if (!added.isEmpty()) key(added);
@@ -694,8 +715,13 @@ final class InputBox extends FrameLayout implements Node {
         if (m != null) m.finish();
     }
 
-    /** Selects {@code start..end} (clamped to the text). */
-    void select(int start, int end) {
+    /**
+     * Selects {@code start..end} (clamped to the text) unless the user typed
+     * since the core wrote the selection against {@code count}: a late one
+     * would pull the caret into live typing, as a stale value would.
+     */
+    void select(int start, int end, int count) {
+        if (count < this.count) return;
         int length = edit.length();
         edit.setSelection(Math.min(start, length), Math.min(Math.max(start, end), length));
     }

@@ -26,6 +26,16 @@ pub(crate) fn pointer(
     button: u8,
     held: u8,
 ) {
+    // A press takes the keyboard from a web view's page, as a real click
+    // on the window does, unless it lands on a web view.
+    if kind == PointerKind::Down
+        && focused_child(surface).is_some()
+        && !crate::input::raw_at(surface, x, y)
+    {
+        // SAFETY: focusing the surface's own window on its thread.
+        let _ =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(surface.hwnd())) };
+    }
     crate::input::pointer(
         surface,
         PointerEvent {
@@ -139,40 +149,76 @@ pub(crate) fn press(surface: &Rc<Surface>, vk: u16, modifiers: Modifiers) {
 }
 
 /// Resizes the window so that its client area is `w` x `h` points.
-pub(crate) fn resize(surface: &Rc<Surface>, w: f32, h: f32) {
+pub(crate) fn resize(surface: &Rc<Surface>, w: f32, h: f32) -> Result<(), String> {
     use windows::Win32::{
         Foundation::RECT,
         UI::{
             HiDpi::AdjustWindowRectExForDpi,
             WindowsAndMessaging::{
-                GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-                SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE,
+                GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetMenu, GetWindowLongW, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE,
             },
         },
     };
     let hwnd = surface.hwnd();
+    // Refused before the window changes: what it cannot become.
+    // SAFETY: a query of a window of this thread.
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd) }.as_bool() {
+        return Err("the window is maximized: restore it before resizing".into());
+    }
+    let (min_w, min_h) = (crate::window::MIN_WIDTH, crate::window::MIN_HEIGHT);
+    if w < min_w || h < min_h {
+        return Err(format!(
+            "{w}x{h} is below the window's minimum of about {min_w}x{min_h}"
+        ));
+    }
     let dpi = crate::window::dpi(hwnd);
     let s = dpi as f32 / 96.0;
+    let (want_w, want_h) = ((w * s).round() as i32, (h * s).round() as i32);
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: (w * s).round() as i32,
-        bottom: (h * s).round() as i32,
+        right: want_w,
+        bottom: want_h,
     };
     // SAFETY: plain calls on the surface's window.
     unsafe {
         let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
         let ex = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
-        let _ = AdjustWindowRectExForDpi(&mut rect, style, false, ex, dpi);
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            0,
-            0,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        // The menu bar is part of the frame, not the client area.
+        let menu = !GetMenu(hwnd).is_invalid();
+        AdjustWindowRectExForDpi(&mut rect, style, menu, ex, dpi)
+            .map_err(|error| format!("AdjustWindowRectExForDpi failed: {error}"))?;
+        let (mut outer_w, mut outer_h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // A hidden title bar or a wrapped menu bar gives a client area other
+        // than the style's, so the frame is corrected by what it measures.
+        let mut last = (0, 0);
+        for _ in 0..3 {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                outer_w,
+                outer_h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .map_err(|error| format!("SetWindowPos failed: {error}"))?;
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client)
+                .map_err(|error| format!("GetClientRect failed: {error}"))?;
+            let (dw, dh) = (want_w - client.right, want_h - client.bottom);
+            if dw == 0 && dh == 0 {
+                return Ok(());
+            }
+            outer_w += dw;
+            outer_h += dh;
+            last = (client.right, client.bottom);
+        }
+        Err(format!(
+            "the client area is {}x{} px after resizing, not {want_w}x{want_h} px",
+            last.0, last.1
+        ))
     }
 }
 

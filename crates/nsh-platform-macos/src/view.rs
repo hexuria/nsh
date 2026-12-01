@@ -57,7 +57,9 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString};
+use objc2_foundation::{
+    NSArray, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+};
 use objc2_quartz_core::{CALayer, CALayerDelegate, CATransform3D, kCAGravityBottomLeft};
 
 use crate::surface::{Surface, quiet};
@@ -490,6 +492,7 @@ define_class!(
                 base.d = -1.0;
             }
             let asynchronous = layer.drawsAsynchronously();
+            let measuring = crate::fps::measuring();
             let overlay = view.ivars().overlay.borrow();
             let part = match overlay.as_ref() {
                 Some((top, _)) if std::ptr::eq(&**top, layer) => crate::canvas::LayerPart::Suffix,
@@ -501,6 +504,10 @@ define_class!(
             // only cropped canvas layers shift into the view's space.
             if part == crate::canvas::LayerPart::Suffix {
                 CGContext::translate_ctm(c, -frame.origin.x, -frame.origin.y);
+            } else if measuring && state.text.is_some() {
+                let start = std::time::Instant::now();
+                crate::text::draw(cx, &state, layer.bounds().size);
+                crate::fps::painted("text", start.elapsed());
             } else {
                 crate::text::draw(cx, &state, layer.bounds().size);
                 if state.text.is_none() && (frame.origin.x != 0.0 || frame.origin.y != 0.0) {
@@ -511,10 +518,12 @@ define_class!(
             // that animated values changed), top down.
             let dirty = CGContext::clip_bounding_box(c);
             let scale = layer.contentsScale();
-            if crate::fps::measuring() && state.canvas.is_some() {
+            if measuring && state.canvas.is_some() {
                 let start = std::time::Instant::now();
                 crate::canvas::draw(cx, &state, dirty, frame, scale, base, part);
-                crate::fps::drew_canvas(start.elapsed());
+                let cost = start.elapsed();
+                crate::fps::drew_canvas(cost);
+                crate::fps::painted("canvas", cost);
             } else {
                 crate::canvas::draw(cx, &state, dirty, frame, scale, base, part);
             }
@@ -826,6 +835,14 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, event: &NSEvent) {
             self.pointer(event);
+        }
+
+        /// Which end of the pen comes near the tablet (its eraser).
+        #[unsafe(method(tabletProximity:))]
+        fn tablet_proximity(&self, event: &NSEvent) {
+            crate::input::pen_proximity(event);
+            // SAFETY: NSResponder's own handling (passes it up).
+            let _: () = unsafe { msg_send![super(self), tabletProximity: event] };
         }
 
         // The root sets NSH's cursor; other views pass it up to it.
@@ -1364,7 +1381,8 @@ impl ViewObj {
         None
     }
 
-    fn surface(&self) -> Option<std::rc::Rc<Surface>> {
+    /// The surface it is the root of; `None` for any other view.
+    pub(crate) fn surface(&self) -> Option<std::rc::Rc<Surface>> {
         self.ivars().surface.borrow().upgrade()
     }
 
@@ -1414,7 +1432,25 @@ impl ViewObj {
         }
         let outer = superview(self);
         let p = self.convertPoint_fromView(point, outer.as_deref());
-        let Some(native) = crate::input::native_at(&root, p.x as f32, p.y as f32) else {
+        let (x, y) = (p.x as f32, p.y as f32);
+        let Some(native) = crate::input::native_at(&root, x, y) else {
+            // A secondary press over a text field that takes no pointer
+            // (`pointerEvents: "none"`: the one-time code's, under the cells
+            // that answer the mouse) and asks for it
+            // (`secondary_press_through`) is the field's all the same,
+            // unless a view on the way listens to `onContextMenu`
+            // ([`crate::input::hidden_field_at`]): handed to the field's
+            // editor, as one the pointer reaches gets it, AppKit focuses
+            // the field and shows its own edit menu (Paste, its validated
+            // items), the menu the keyboard reaches there too. Without it
+            // the press found no editor and showed nothing.
+            if secondary_pressing(self.mtm())
+                && let Some(pad) = crate::input::hidden_field_at(&root, x, y)
+                && let Some(holder) = superview(&pad)
+            {
+                let q = holder.convertPoint_fromView(point, outer.as_deref());
+                return crate::text_input::editor_at(&pad, q).unwrap_or_else(me);
+            }
             return me();
         };
         // A web view that does not scroll leaves wheels to the app's
@@ -1670,6 +1706,25 @@ pub(crate) fn pressing(mtm: MainThreadMarker) -> bool {
             )
         },
     )
+}
+
+/// Whether the event AppKit handles (or the test agent hands the window)
+/// is a secondary press: the right button's, or a Control-click, macOS's
+/// secondary click.
+fn secondary_pressing(mtm: MainThreadMarker) -> bool {
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags};
+    let secondary = |e: &NSEvent| match e.r#type() {
+        NSEventType::RightMouseDown => true,
+        NSEventType::LeftMouseDown => e.modifierFlags().contains(NSEventModifierFlags::Control),
+        _ => false,
+    };
+    SCRIPTED
+        .with_borrow(|e| e.as_deref().map(secondary))
+        .unwrap_or_else(|| {
+            NSApplication::sharedApplication(mtm)
+                .currentEvent()
+                .is_some_and(|e| secondary(&e))
+        })
 }
 
 /// Whether the event AppKit handles is a mouse wheel or trackpad scroll.
@@ -2205,6 +2260,34 @@ impl NshView {
         changed
     }
 
+    /// Draws its content (text, canvas) now, not at Core Animation's next
+    /// commit: ahead of showing ([`crate::mount::Mounter::draw_ahead`]),
+    /// in a frame with time to spare.
+    pub(crate) fn draw_now(&self) {
+        self.redraw();
+        let layer = self
+            .ivars()
+            .content
+            .borrow()
+            .as_ref()
+            .map(|(l, _)| l.clone());
+        if let Some(layer) = layer {
+            layer.displayIfNeeded();
+        }
+    }
+
+    /// Whether what it draws only changes with a new batch: a text, or a
+    /// canvas reading no animated values. Such content is drawn ahead of
+    /// showing ([`crate::mount::Mounter::draw_ahead`]); an animated one is
+    /// not (it would be drawn again on every frame out of sight).
+    pub(crate) fn draws_static(&self) -> bool {
+        let s = self.state();
+        match &s.canvas {
+            Some(c) => c.is_static(),
+            None => s.text.is_some(),
+        }
+    }
+
     /// The layer its content is drawn in (made on first use, sized to what it
     /// draws, or cleared when nothing visible is painted) and whether its
     /// frame changed or was just created.
@@ -2284,9 +2367,10 @@ impl NshView {
         }
     }
 
-    /// The scale of its window's backing (2 before it has one).
+    /// Device pixels per point of its own coordinates (2 before it has a
+    /// window): see [`backing_scale_of`].
     fn backing_scale(&self) -> CGFloat {
-        self.ns().window().map_or(2.0, |w| w.backingScaleFactor())
+        backing_scale_of(self.ns())
     }
 
     /// The scale its own transform's 2D axes apply, or 1 without one.
@@ -2484,6 +2568,36 @@ impl NshView {
             }
             Err(_) => crate::sight::Sights::default().shows(&Views, self),
         })
+    }
+
+    /// Whether it is out of sight but within a viewport of showing: no
+    /// more than its innermost scroll view's width or height past any
+    /// clipping ancestor's edge (a list row a scroll brings in next).
+    /// False when no ancestor scrolls (nothing brings it in).
+    pub(crate) fn near(&self) -> bool {
+        let ns = self.ns();
+        if ns.window().is_none() || ns.isHiddenOrHasHiddenAncestor() {
+            return false;
+        }
+        let ancestors: Vec<NshView> =
+            std::iter::successors(self.parent_view(), NshView::parent_view).collect();
+        let Some(scroller) = ancestors.iter().find(|p| p.state().scroll.is_some()) else {
+            return false;
+        };
+        let size = scroller.ns().frame().size;
+        let (mx, my) = (size.width as f32, size.height as f32);
+        let grown = ancestors.iter().map(|p| {
+            let clips = p.state().clips() || p.state().id == ROOT_ID;
+            grow(
+                (
+                    crate::sight::placed(p.ns().frame()),
+                    crate::scroll::bounds_origin(p),
+                    clips,
+                ),
+                (mx, my),
+            )
+        });
+        clip_span(crate::sight::placed(ns.frame()), grown).is_some()
     }
 
     /// Its frame, transform or shift changed: places it again.
@@ -2993,6 +3107,75 @@ fn snap_to_scale(offset: f32, scale: CGFloat) -> CGFloat {
     (offset as CGFloat * scale).round() / scale
 }
 
+/// An ancestor as [`clip_span`] takes it, its clip grown by `margin` on
+/// every side ([`NshView::near`]): its placed frame and the origin its
+/// content shows from move out together, which leaves the step into its
+/// parent's space as it was.
+fn grow(
+    (f, (ox, oy), clips): (crate::sight::Span, (f32, f32), bool),
+    (mx, my): (f32, f32),
+) -> (crate::sight::Span, (f32, f32), bool) {
+    if !clips {
+        return (f, (ox, oy), false);
+    }
+    (
+        (f.0 - mx, f.1 - my, f.2 + mx, f.3 + my),
+        (ox - mx, oy - my),
+        true,
+    )
+}
+
+/// What of `rect` (in its parent's content space) is not clipped away by
+/// `ancestors`, innermost first: each one's placed frame (in its own
+/// parent's content space), the origin its content shows from (a scroll
+/// view's offset, (0, 0) otherwise) and whether it clips its children (an
+/// ancestor that does not only moves `rect` into its parent's space). In
+/// the content space of the outermost ancestor's parent; `None` when
+/// nothing is left. Ancestor transforms are not applied.
+fn clip_span(
+    rect: crate::sight::Span,
+    ancestors: impl IntoIterator<Item = (crate::sight::Span, (f32, f32), bool)>,
+) -> Option<crate::sight::Span> {
+    let (mut x0, mut y0, mut x1, mut y1) = rect;
+    for (frame, (ox, oy), clips) in ancestors {
+        if clips {
+            let (w, h) = (frame.2 - frame.0, frame.3 - frame.1);
+            x0 = x0.max(ox);
+            y0 = y0.max(oy);
+            x1 = x1.min(ox + w);
+            y1 = y1.min(oy + h);
+            if x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+        }
+        // Into the grandparent's content space: the offset origin shows
+        // at the frame's origin.
+        x0 += frame.0 - ox;
+        x1 += frame.0 - ox;
+        y0 += frame.1 - oy;
+        y1 += frame.1 - oy;
+    }
+    Some((x0, y0, x1, y1))
+}
+
+/// Device pixels per point of `view`'s own coordinates: its window's
+/// backing scale times the scaling of its ancestors' bounds (a host that
+/// zooms its window's content, an embedded app fitted into a smaller
+/// view), so what it draws stays sharp at the size it shows. 2 before it
+/// has a window.
+pub(crate) fn backing_scale_of(view: &NSView) -> CGFloat {
+    if view.window().is_none() {
+        return 2.0;
+    }
+    let s = view.convertSizeToBacking(NSSize::new(1.0, 1.0));
+    let scale = s.width.abs().max(s.height.abs());
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        2.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3035,6 +3218,50 @@ mod tests {
         assert!(close(content_density(2.0, 1.0, size(5000.0, 10.0)), 2.0));
         // A view without a size yet still gets a usable density.
         assert!(close(content_density(2.0, 4.0, size(0.0, 0.0)), 8.0));
+    }
+
+    #[test]
+    fn the_shown_part_of_a_row_half_scrolled_out_is_what_the_list_shows() {
+        // A 600-point list at y 100 scrolled 20 points: the row at 0..40
+        // shows from 20 to 40, at 100..120 in the screen.
+        let screen = ((0.0, 0.0, 400.0, 800.0), (0.0, 0.0), true);
+        let list = ((0.0, 100.0, 400.0, 700.0), (0.0, 20.0), true);
+        let row = (0.0, 0.0, 400.0, 40.0);
+        assert_eq!(
+            clip_span(row, [list, screen]),
+            Some((0.0, 100.0, 400.0, 120.0))
+        );
+        let below = (0.0, 700.0, 400.0, 740.0);
+        assert_eq!(clip_span(below, [list, screen]), None);
+    }
+
+    #[test]
+    fn a_row_within_a_viewport_of_the_list_is_near() {
+        let shows = |rect, ancestors: [(crate::sight::Span, (f32, f32), bool); 2]| {
+            clip_span(rect, ancestors).is_some()
+        };
+        let screen = ((0.0, 0.0, 400.0, 800.0), (0.0, 0.0), true);
+        let list = ((0.0, 0.0, 400.0, 600.0), (0.0, 0.0), true);
+        let near = |y: f32| {
+            let row = (0.0, y, 400.0, y + 40.0);
+            shows(
+                row,
+                [grow(list, (400.0, 600.0)), grow(screen, (400.0, 600.0))],
+            )
+        };
+        // Below the list's edge by less than its height: near.
+        assert!(near(700.0));
+        assert!(near(1150.0));
+        // A viewport and more away: not yet.
+        assert!(!near(1250.0));
+        // A view outside no clip is placed as before.
+        let plain = ((10.0, 20.0, 50.0, 60.0), (0.0, 0.0), false);
+        assert_eq!(grow(plain, (5.0, 5.0)), plain);
+        // A grown clip moves its content into the parent's space as it was:
+        // the next clip cuts it where it would have.
+        let row = (0.0, 100.0, 400.0, 140.0);
+        let below = ((0.0, 0.0, 400.0, 90.0), (0.0, 0.0), true);
+        assert!(!shows(row, [grow(list, (400.0, 600.0)), below]));
     }
 
     #[test]

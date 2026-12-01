@@ -15,8 +15,24 @@
 //! A surface takes the keys of its window while the keyboard focus is in
 //! it (its root, one of its views, a field or hosted view inside it), or
 //! nowhere (the window itself).
+//!
+//! An app view hosted in another surface's views (an [`AppView`] inside an
+//! app's native component) sees the keys of the surfaces around it, and
+//! they see its keys. Which of them takes a key both bind is the hosted
+//! one's [`KeyPrecedence`]: by default the focus and the monitors' order
+//! decide; `First` makes it take the keys it binds wherever the focus is,
+//! and every key while one of its text inputs has the focus, but for the
+//! few it leaves to its hosts (a way out: [`AppView::set_host_keys`]);
+//! `Last` leaves them to the surfaces around it.
+//!
+//! [`AppView`]: crate::AppView
+//! [`AppView::set_host_keys`]: crate::AppView::set_host_keys
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use nsh_core::{
     EventKind, EventPayload, PayloadValue, ROOT_ID,
@@ -33,6 +49,46 @@ use crate::surface::Surface;
 #[derive(Default)]
 pub(crate) struct KeymapState {
     table: RefCell<Option<Arc<Keymap>>>,
+    precedence: Cell<KeyPrecedence>,
+    /// The keys a `First` surface leaves to the surfaces around it.
+    host_keys: RefCell<Vec<Keystroke>>,
+}
+
+/// Where a surface hosted in another surface's views stands for the keys
+/// both bind ([`AppView::set_key_precedence`]).
+///
+/// [`AppView::set_key_precedence`]: crate::AppView::set_key_precedence
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyPrecedence {
+    /// It takes the keys it binds while the keyboard focus is in it or
+    /// nowhere, as the surfaces around it do: when both may, the newest
+    /// monitor wins.
+    #[default]
+    Focus,
+    /// It takes the keys it binds wherever the focus is in its window
+    /// (while it shows), and every key while the focus is in one of its
+    /// text inputs or hosted views; the surfaces around it get the others
+    /// and its host keys.
+    First,
+    /// The surfaces around it take the keys they bind; it gets the others.
+    Last,
+}
+
+/// How `surface` stands with the surfaces around it from now on.
+pub(crate) fn set_precedence(surface: &Surface, precedence: KeyPrecedence) {
+    surface.keymap.precedence.set(precedence);
+}
+
+/// The keys `surface` leaves to the surfaces around it while it comes
+/// first.
+pub(crate) fn set_host_keys(surface: &Surface, keys: Vec<Keystroke>) {
+    *surface.keymap.host_keys.borrow_mut() = keys;
+}
+
+/// Whether `surface` comes first but leaves `keystroke` to its hosts.
+fn hosts_keep(surface: &Surface, keystroke: Keystroke) -> bool {
+    surface.keymap.precedence.get() == KeyPrecedence::First
+        && surface.keymap.host_keys.borrow().contains(&keystroke)
 }
 
 /// `MountItem::Keymap`: replaces the surface's table.
@@ -94,7 +150,7 @@ pub(crate) fn pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
         return false;
     }
     crate::input::enter(surface, own.then_some(root));
-    let Some(editing) = editing(surface, &window) else {
+    let Some(editing) = taking(surface, &window) else {
         return false;
     };
     if composing(&window) {
@@ -110,6 +166,9 @@ pub(crate) fn pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     if cfg!(feature = "dev") && keystroke.reloads(Os::MacOs) {
         return false;
     }
+    if hosts_keep(surface, keystroke) {
+        return false;
+    }
     // Only the bindings of the window the key is in (and JS's) take it.
     // A focus a dialog covers has no keys of its own: the dialog's take
     // them.
@@ -118,6 +177,9 @@ pub(crate) fn pressed(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     focus.control = control;
     focus.covered = crate::input::focus_covered(surface);
     let found = table.find_with(window_root, keystroke, focus, event.isARepeat());
+    if found.consumed() && leaves(surface, &window, keystroke, event.isARepeat()) {
+        return false;
+    }
     if let Some(id) = found.fired() {
         surface.event(
             ROOT_ID,
@@ -148,6 +210,82 @@ fn composing(window: &NSWindow) -> bool {
     })
 }
 
+/// Whether the surface takes keys now, and whether they count as typed in
+/// a text input ([`editing`]); a `First` surface wherever the focus is,
+/// unless it is hidden.
+fn taking(surface: &Surface, window: &NSWindow) -> Option<bool> {
+    if surface.keymap.precedence.get() != KeyPrecedence::First {
+        return editing(surface, window);
+    }
+    if surface.root.ns().isHiddenOrHasHiddenAncestor() {
+        return None;
+    }
+    let focused = window.firstResponder();
+    let view = focused.as_deref().and_then(|r| r.downcast_ref::<NSView>());
+    Some(view.is_some_and(|v| !crate::view::is_ours(v)))
+}
+
+/// Whether `surface` leaves `keystroke`, which it binds, to another surface
+/// of `window` that hosts it or is hosted in it and takes it.
+fn leaves(surface: &Rc<Surface>, window: &NSWindow, keystroke: Keystroke, repeat: bool) -> bool {
+    let root = surface.root.ns();
+    let mine = surface.keymap.precedence.get();
+    Surface::all().iter().any(|other| {
+        if Rc::ptr_eq(other, surface) {
+            return false;
+        }
+        let theirs = other.root.ns();
+        let inside = theirs.isDescendantOf(root);
+        if !inside && !root.isDescendantOf(theirs) {
+            return false;
+        }
+        let peer = Peer {
+            precedence: other.keymap.precedence.get(),
+            inside,
+            keeps_off: hosts_keep(other, keystroke),
+            binds: binds(other, window, keystroke, repeat),
+            edits: !theirs.isHiddenOrHasHiddenAncestor() && editing(other, window) == Some(true),
+        };
+        defers(mine, &peer)
+    })
+}
+
+/// Another surface of the window, as one that binds a key sees it.
+struct Peer {
+    precedence: KeyPrecedence,
+    /// Hosted in the surface (else it hosts the surface).
+    inside: bool,
+    /// The key is one of its host keys.
+    keeps_off: bool,
+    /// It would take the key.
+    binds: bool,
+    /// One of its text inputs or hosted views has the focus.
+    edits: bool,
+}
+
+/// Whether a surface of precedence `mine` leaves a key it binds to `peer`:
+/// one hosted in it that comes first and takes the key, or has a text
+/// input focused (unless the key is a host key); one hosting it, when it
+/// comes last and the host takes the key.
+fn defers(mine: KeyPrecedence, peer: &Peer) -> bool {
+    if peer.inside {
+        peer.precedence == KeyPrecedence::First && !peer.keeps_off && (peer.binds || peer.edits)
+    } else {
+        mine == KeyPrecedence::Last && peer.binds
+    }
+}
+
+/// Whether `surface` would take `keystroke` in `window` now.
+fn binds(surface: &Surface, window: &NSWindow, keystroke: Keystroke, repeat: bool) -> bool {
+    let Some(table) = surface.keymap.table.borrow().clone() else {
+        return false;
+    };
+    if surface.root.ns().window().as_deref() != Some(window) {
+        return false;
+    }
+    taking(surface, window).is_some_and(|editing| table.find(keystroke, editing, repeat).consumed())
+}
+
 /// Where the keyboard focus is: `Some(true)` in a text input or hosted
 /// view of the surface (an AppKit view of its own), `Some(false)` on one
 /// of nsh's views or nowhere, `None` in another surface's views.
@@ -168,8 +306,9 @@ fn editing(surface: &Surface, window: &NSWindow) -> Option<bool> {
 }
 
 /// The keystroke of `event`, by its key on the US layout: the shortcut
-/// vocabulary [`crate::keyboard`] matches capture rules with too.
-pub(crate) fn keystroke(event: &NSEvent) -> Option<Keystroke> {
+/// vocabulary [`crate::keyboard`] matches capture rules with too, and the
+/// reading the key monitor matches (an app recording a shortcut uses it).
+pub fn keystroke(event: &NSEvent) -> Option<Keystroke> {
     let flags = event.modifierFlags();
     let modifiers = Modifiers {
         ctrl: flags.contains(NSEventModifierFlags::Control),
@@ -245,6 +384,104 @@ pub(crate) fn function_key_code(n: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use super::{KeyPrecedence, Peer, defers};
+
+    fn peer(precedence: KeyPrecedence, inside: bool) -> Peer {
+        Peer {
+            precedence,
+            inside,
+            keeps_off: false,
+            binds: false,
+            edits: false,
+        }
+    }
+
+    #[test]
+    fn a_hosted_surface_first_takes_the_keys_it_binds() {
+        // the host leaves them to it; it keeps them from the host
+        assert!(defers(
+            KeyPrecedence::Focus,
+            &Peer {
+                binds: true,
+                ..peer(KeyPrecedence::First, true)
+            }
+        ));
+        assert!(!defers(
+            KeyPrecedence::Focus,
+            &peer(KeyPrecedence::First, true)
+        ));
+        assert!(!defers(
+            KeyPrecedence::First,
+            &Peer {
+                binds: true,
+                ..peer(KeyPrecedence::Focus, false)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_hosted_surface_first_takes_every_key_while_its_text_input_is_focused() {
+        assert!(defers(
+            KeyPrecedence::Focus,
+            &Peer {
+                edits: true,
+                ..peer(KeyPrecedence::First, true)
+            }
+        ));
+        // but its host keys
+        assert!(!defers(
+            KeyPrecedence::Focus,
+            &Peer {
+                edits: true,
+                keeps_off: true,
+                ..peer(KeyPrecedence::First, true)
+            }
+        ));
+        assert!(!defers(
+            KeyPrecedence::Focus,
+            &Peer {
+                binds: true,
+                keeps_off: true,
+                ..peer(KeyPrecedence::First, true)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_hosted_surface_last_leaves_them_to_its_host() {
+        assert!(defers(
+            KeyPrecedence::Last,
+            &Peer {
+                binds: true,
+                ..peer(KeyPrecedence::Focus, false)
+            }
+        ));
+        assert!(!defers(
+            KeyPrecedence::Last,
+            &peer(KeyPrecedence::Focus, false)
+        ));
+        // its host takes them, its text input focused or not
+        assert!(!defers(
+            KeyPrecedence::Focus,
+            &Peer {
+                binds: true,
+                edits: true,
+                ..peer(KeyPrecedence::Last, true)
+            }
+        ));
+    }
+
+    #[test]
+    fn by_default_neither_side_leaves_a_key() {
+        let both = |inside| Peer {
+            binds: true,
+            edits: true,
+            ..peer(KeyPrecedence::Focus, inside)
+        };
+        assert!(!defers(KeyPrecedence::Focus, &both(true)));
+        assert!(!defers(KeyPrecedence::Focus, &both(false)));
+    }
+
     #[test]
     fn function_keys() {
         assert_eq!(super::function_key(122), Some(1));

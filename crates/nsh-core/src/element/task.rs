@@ -148,6 +148,14 @@ pub(crate) enum Action {
     /// Closes the app's waiting web sign-in session, answering it as
     /// cancelled ([`crate::element::close_auth_session`]).
     CloseAuthSession,
+    /// Shows the device-authentication prompt; its result resolves the slot.
+    DeviceAuth {
+        /// Why the app asks, shown by the system.
+        reason: String,
+        /// Whether the device credential may be offered besides biometrics.
+        allow_device_credential: bool,
+        answer: AnswerSlot<crate::element::DeviceAuthResult>,
+    },
     /// Renders a drawing offscreen into an image
     /// ([`crate::canvas::render`]); the image's bytes, or why not, resolve
     /// the slot.
@@ -278,6 +286,9 @@ pub(crate) enum Action {
     /// the node, with the layout of the last commit; `None`: the pointer
     /// left.
     HoverAt(NodeId, Option<crate::MouseEvent>),
+    /// A list's item start in content coordinates, with the layout of the
+    /// commit the action goes out with; resolves the slot.
+    ItemOffset(NodeId, u32, AnswerSlot<Option<crate::geometry::Points>>),
 }
 
 /// What a speech recognition session asks of the core
