@@ -270,6 +270,18 @@ struct Inner {
     busy: VecDeque<(Instant, Duration)>,
     process: ProcessSample,
     memory: Option<MemorySample>,
+    /// The open frame's main-thread work by kind (`apply`, `tick`,
+    /// `input`, …) and what its batches mounted, by item kind: what a jank
+    /// line names ([`PerfMonitor::vsync`]).
+    parts: Vec<(&'static str, Duration)>,
+    mounted: Vec<(&'static str, u32)>,
+    /// The open frame's drawing of view contents by kind (`canvas`,
+    /// `text`, …): the time, how many views, and the slowest one.
+    paints: Vec<Paint>,
+    /// What last woke the engine (an event and its view), for the engine's
+    /// own jank lines ([`PerfMonitor::record_commit`]).
+    cause: Option<String>,
+    last_commit: Option<CommitTiming>,
 }
 
 impl Default for PerfMonitor {
@@ -289,9 +301,98 @@ impl Default for PerfMonitor {
                 busy: VecDeque::new(),
                 process: ProcessSample::default(),
                 memory: None,
+                parts: Vec::new(),
+                mounted: Vec::new(),
+                paints: Vec::new(),
+                cause: None,
+                last_commit: None,
             }),
         }
     }
+}
+
+/// The `nsh::jank` line [`PerfMonitor::reset`] logs: a log reader can
+/// start over at it.
+pub const RESET_MARK: &str = "---- cleared ----";
+
+/// The drawing of one kind of view content in a frame
+/// ([`PerfMonitor::record_paint`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Paint {
+    kind: &'static str,
+    total: Duration,
+    count: u32,
+    max: Duration,
+}
+
+fn ms_f(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// What [`PerfMonitor::record_layer_commit`] files its commits under,
+/// among the paints.
+const LAYER_COMMIT: &str = "commit";
+
+/// One jank line: the frame's cost against its budget, the work by kind,
+/// the busiest mount item kinds, the drawing of view contents and the
+/// layer commits (parts of the work they happened in), and the last
+/// engine commit and its cause.
+fn jank_line(
+    cost: Duration,
+    budget: Duration,
+    parts: &[(&'static str, Duration)],
+    mut mounted: Vec<(&'static str, u32)>,
+    paints: &[Paint],
+    commit: Option<&CommitTiming>,
+    cause: Option<&str>,
+) -> String {
+    use std::fmt::Write;
+    let mut line = format!("frame {:.1}ms (budget {:.1}ms):", ms_f(cost), ms_f(budget));
+    for (kind, d) in parts {
+        let _ = write!(line, " {kind} {:.1}ms", ms_f(*d));
+    }
+    if !mounted.is_empty() {
+        mounted.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        let list: Vec<String> = mounted
+            .iter()
+            .take(6)
+            .map(|(k, n)| format!("{k}×{n}"))
+            .collect();
+        let _ = write!(line, " · mounted {}", list.join(" "));
+    }
+    let (layers, paints): (Vec<&Paint>, Vec<&Paint>) =
+        paints.iter().partition(|p| p.kind == LAYER_COMMIT);
+    let times = |line: &mut String, p: &Paint| {
+        let _ = write!(line, " {:.1}ms ×{}", ms_f(p.total), p.count);
+        if p.count > 1 {
+            let _ = write!(line, " (max {:.1}ms)", ms_f(p.max));
+        }
+    };
+    if !paints.is_empty() {
+        line.push_str(" · paint");
+        for p in paints {
+            let _ = write!(line, " {}", p.kind);
+            times(&mut line, p);
+        }
+    }
+    for p in layers {
+        line.push_str(" · commit");
+        times(&mut line, p);
+    }
+    if let Some(c) = commit {
+        let _ = write!(
+            line,
+            " · last commit app {:.1}ms core {:.1}ms ({} ops → {} items)",
+            ms_f(c.js),
+            ms_f(c.layout),
+            c.ops,
+            c.items
+        );
+    }
+    if let Some(cause) = cause {
+        let _ = write!(line, " · after {cause}");
+    }
+    line
 }
 
 fn push<T>(queue: &mut VecDeque<T>, value: T) {
@@ -311,13 +412,93 @@ impl PerfMonitor {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Forgets every reading (frames, commits, latencies, engine wake-ups)
+    /// and logs a `nsh::jank` marker: a fresh measurement from here, the
+    /// spikes before it gone from the HUD and its log.
+    pub fn reset(&self) {
+        let mut inner = self.lock();
+        inner.frames.clear();
+        inner.ticks.clear();
+        inner.commits.clear();
+        inner.latencies.clear();
+        inner.busy.clear();
+        inner.pending = Duration::ZERO;
+        inner.dirty = false;
+        inner.parts.clear();
+        inner.mounted.clear();
+        inner.paints.clear();
+        inner.last_commit = None;
+        inner.cause = None;
+        log::warn!(target: "nsh::jank", "{RESET_MARK}");
+    }
+
     /// Main thread: `cost` was spent on the surface; `dirty` if it changed
     /// what the screen shows (a batch was applied, an animation stepped, a
     /// scroll view moved).
     pub fn record_work(&self, cost: Duration, dirty: bool) {
+        self.record_part("work", cost, dirty);
+    }
+
+    /// [`PerfMonitor::record_work`] with what the work was (`apply`,
+    /// `tick`, `input`): a frame over its budget logs the split.
+    pub fn record_part(&self, kind: &'static str, cost: Duration, dirty: bool) {
         let mut inner = self.lock();
         inner.pending += cost;
         inner.dirty |= dirty;
+        match inner.parts.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, d)) => *d += cost,
+            None => inner.parts.push((kind, cost)),
+        }
+    }
+
+    /// Main thread: the open frame applies `items`; a jank line counts
+    /// them by kind.
+    pub fn record_mounted(&self, items: &[nsh_core::MountItem]) {
+        let mut inner = self.lock();
+        for item in items {
+            let kind = item.kind();
+            match inner.mounted.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, n)) => *n += 1,
+                None => inner.mounted.push((kind, 1)),
+            }
+        }
+    }
+
+    /// Main thread: drawing one view's content of `kind` (`canvas`,
+    /// `text`, …) took `cost`. It is part of the work it happened in (Core
+    /// Animation draws in the commit that ends a batch or a tick); a jank
+    /// line names it, so a slow `tick` with nothing mounted can be told to
+    /// be drawing.
+    pub fn record_paint(&self, kind: &'static str, cost: Duration) {
+        let mut inner = self.lock();
+        match inner.paints.iter_mut().find(|p| p.kind == kind) {
+            Some(p) => {
+                p.total += cost;
+                p.count += 1;
+                p.max = p.max.max(cost);
+            }
+            None => inner.paints.push(Paint {
+                kind,
+                total: cost,
+                count: 1,
+                max: cost,
+            }),
+        }
+    }
+
+    /// Main thread: committing the layers' changes to the render server
+    /// took `cost` (the drawing [`PerfMonitor::record_paint`] names
+    /// happens inside it). A frame that mounts hundreds of views spends
+    /// most of its time there; a jank line names it apart from the work
+    /// that made the changes: `· commit 31.2ms ×1`.
+    pub fn record_layer_commit(&self, cost: Duration) {
+        self.record_paint(LAYER_COMMIT, cost);
+    }
+
+    /// Engine thread: what woke it (an event on a view, …), named in a
+    /// slow commit's jank line.
+    pub fn note_cause(&self, cause: String) {
+        self.lock().cause = Some(cause);
     }
 
     /// Main thread: the display refreshed at `at`, `interval` after the
@@ -342,6 +523,15 @@ impl PerfMonitor {
             }
         }
         let cost = std::mem::take(&mut inner.pending);
+        let parts = std::mem::take(&mut inner.parts);
+        let mounted = std::mem::take(&mut inner.mounted);
+        let paints = std::mem::take(&mut inner.paints);
+        // Jank: the frame's main-thread work outran the display's period —
+        // one line naming what it did, so a spike can be traced to its
+        // cause (target `nsh::jank`; logged while the monitor runs).
+        if interval > Duration::ZERO && cost > interval && inner.frame_warmup == 0 {
+            log::warn!(target: "nsh::jank", "{}", jank_line(cost, interval, &parts, mounted, &paints, inner.last_commit.as_ref(), inner.cause.as_deref()));
+        }
         if !std::mem::take(&mut inner.dirty) {
             return;
         }
@@ -365,6 +555,20 @@ impl PerfMonitor {
     /// Engine thread: a wake-up that committed.
     pub fn record_commit(&self, timing: CommitTiming) {
         let mut inner = self.lock();
+        inner.last_commit = Some(timing);
+        // A wake-up longer than a 60 Hz frame delays everything after it.
+        if timing.js + timing.layout > Duration::from_millis(16) && inner.commit_warmup == 0 {
+            log::warn!(
+                target: "nsh::jank",
+                "engine {:.1}ms (app {:.1}ms, core {:.1}ms; {} ops → {} items) after {}",
+                ms_f(timing.js + timing.layout),
+                ms_f(timing.js),
+                ms_f(timing.layout),
+                timing.ops,
+                timing.items,
+                inner.cause.as_deref().unwrap_or("a task or timer"),
+            );
+        }
         if inner.commit_warmup > 0 {
             inner.commit_warmup -= 1;
             return;
@@ -723,6 +927,67 @@ mod tests {
             monitor.vsync(start + period * i, period);
         }
         assert_eq!(monitor.snapshot().dropped, 0.5);
+    }
+
+    #[test]
+    fn a_jank_line_names_the_drawing() {
+        let paint = |kind, total, count, max| Paint {
+            kind,
+            total: ms(total),
+            count,
+            max: ms(max),
+        };
+        let line = jank_line(
+            ms(30),
+            ms(8),
+            &[("tick", ms(30))],
+            Vec::new(),
+            &[paint("canvas", 22, 3, 20), paint("text", 4, 1, 4)],
+            None,
+            None,
+        );
+        assert_eq!(
+            line,
+            "frame 30.0ms (budget 8.0ms): tick 30.0ms · paint canvas 22.0ms ×3 (max 20.0ms) text 4.0ms ×1"
+        );
+    }
+
+    #[test]
+    fn a_jank_line_names_the_layer_commit_apart() {
+        let monitor = PerfMonitor::new();
+        monitor.record_paint("text", ms(2));
+        monitor.record_layer_commit(ms(30));
+        let paints = monitor.lock().paints.clone();
+        let line = jank_line(
+            ms(40),
+            ms(8),
+            &[("tick", ms(40))],
+            Vec::new(),
+            &paints,
+            None,
+            None,
+        );
+        assert_eq!(
+            line,
+            "frame 40.0ms (budget 8.0ms): tick 40.0ms · paint text 2.0ms ×1 · commit 30.0ms ×1"
+        );
+    }
+
+    #[test]
+    fn paints_are_counted_per_frame() {
+        let monitor = PerfMonitor::new();
+        monitor.record_paint("canvas", ms(3));
+        monitor.record_paint("canvas", ms(5));
+        monitor.record_paint("text", ms(1));
+        let paints = monitor.lock().paints.clone();
+        assert_eq!(paints.len(), 2);
+        assert_eq!(
+            (paints[0].total, paints[0].count, paints[0].max),
+            (ms(8), 2, ms(5))
+        );
+        // A refresh closes the frame: the next one starts with none.
+        monitor.vsync(Instant::now(), ms(8));
+        assert!(monitor.lock().paints.is_empty());
     }
 
     #[test]

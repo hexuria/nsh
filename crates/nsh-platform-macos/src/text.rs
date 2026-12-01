@@ -85,7 +85,18 @@ unsafe impl Send for CFStringKey {}
 unsafe impl Sync for CFStringKey {}
 
 /// Identifies a font: size bits, weight, family, italic, OpenType features.
-type FontKey = (u32, u16, Option<FontFamily>, bool, u8);
+pub(crate) type FontKey = (u32, u16, Option<FontFamily>, bool, u8);
+
+/// The key of `style`'s font.
+pub(crate) fn font_key(style: &ResolvedTextStyle) -> FontKey {
+    (
+        style.font_size.0.to_bits(),
+        style.font_weight,
+        style.font_family,
+        style.italic,
+        style.font_variant.0,
+    )
+}
 
 /// Caches fonts. Bounded: an app animating `fontSize` would otherwise grow
 /// it without limit.
@@ -98,13 +109,7 @@ impl FontCache {
     const MAX: usize = 64;
 
     fn get(&self, style: &ResolvedTextStyle) -> CFRetained<CTFont> {
-        let key = (
-            style.font_size.0.to_bits(),
-            style.font_weight,
-            style.font_family,
-            style.italic,
-            style.font_variant.0,
-        );
+        let key = font_key(style);
         let mut fonts = self.fonts.borrow_mut();
         if let Some(font) = fonts.get(&key) {
             return font.clone();
@@ -3609,7 +3614,7 @@ mod tests {
     /// covers its whole content box.
     #[test]
     fn drawing_in_a_shorter_or_narrower_layer_marks_the_text_cut() {
-        use std::{cell::Cell, sync::Arc};
+        use std::cell::Cell;
 
         use nsh_core::{Bounds, Point, ViewKind};
         use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};

@@ -82,6 +82,8 @@ pub struct Environment {
     /// The platform shows web sign-in sessions
     /// ([`crate::platform::Environment::auth_session`]).
     pub auth_session: bool,
+    /// What the device can unlock with.
+    pub device_auth: crate::element::DeviceAuthKind,
     /// The platform shows file dialogs and opens, reveals and trashes local
     /// paths ([`crate::platform::Environment::file_requests`]).
     pub file_requests: bool,
@@ -115,6 +117,12 @@ pub struct Environment {
     /// The platform draws shader views
     /// ([`crate::platform::Environment::shaders`]).
     pub shaders: bool,
+    /// The system shows the app's tray icon
+    /// ([`crate::platform::Environment::tray`]).
+    pub tray: bool,
+    /// The application menu is in the desktop's global menu bar
+    /// ([`crate::platform::Environment::global_menu`]).
+    pub global_menu: bool,
 }
 
 impl Environment {
@@ -158,6 +166,7 @@ impl Default for Environment {
             canvas_render: false,
             share: false,
             auth_session: false,
+            device_auth: crate::element::DeviceAuthKind::None,
             file_requests: false,
             speech: false,
             notifications: false,
@@ -169,6 +178,8 @@ impl Default for Environment {
             web_views: true,
             webview_requests: false,
             shaders: true,
+            tray: true,
+            global_menu: false,
         }
     }
 }

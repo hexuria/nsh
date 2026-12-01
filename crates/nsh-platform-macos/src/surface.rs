@@ -96,6 +96,11 @@ const TEST_FRAME: f64 = 1.0 / 60.0;
 /// leaves the rest to input, animations and Core Animation's commit.
 const FRAME_BATCHES: std::time::Duration = std::time::Duration::from_millis(4);
 
+/// How much of a display frame's main-thread time content about to show
+/// may be drawn in ([`crate::mount::Mounter::draw_ahead`]), counting the
+/// frame's other work: half of a 120 Hz frame.
+const DRAW_AHEAD: std::time::Duration = std::time::Duration::from_millis(4);
+
 thread_local! {
     /// The surfaces of this (main) thread, by key: the sink wakes one by
     /// its key, as dispatched closures must be `Send`.
@@ -206,7 +211,8 @@ struct DisplayLink {
     root: NshView,
 }
 
-/// Called when the app reports a fatal error (development hosts show it).
+/// Called when the app reports an error (the development panel or the
+/// embedding app shows it).
 pub(crate) type ErrorHandler = Box<dyn Fn(&str)>;
 
 /// Turns the performance monitor on or off.
@@ -241,6 +247,8 @@ pub struct Surface {
     pub(crate) root: NshView,
     /// Views by node id, and what mounting needs between items.
     pub(crate) mounter: RefCell<Mounter>,
+    /// Views of big batches waiting out of sight ([`crate::pace`]).
+    pacer: RefCell<crate::pace::Pacer>,
     /// The native animation graph.
     pub(crate) anim: RefCell<UiAnimation>,
     /// Stacks, screens and modals.
@@ -282,6 +290,9 @@ pub struct Surface {
     pub(crate) handoff: RefCell<Option<nsh_platform_apple::handoff::Activity>>,
     /// JS asked for a display frame.
     js_frame: Cell<bool>,
+    /// The embedding app holds the app ([`crate::AppView::set_paused`]):
+    /// a frame JS asks for waits, and so do its timers.
+    paused: Cell<bool>,
     /// Batches that arrived while animations run, and what came after
     /// them, applied at the start of the next frames
     /// ([`Surface::apply_queued`]).
@@ -424,6 +435,7 @@ impl Surface {
             mtm,
             root: root.clone(),
             mounter: RefCell::new(Mounter::new(root.clone())),
+            pacer: RefCell::default(),
             anim: RefCell::new(UiAnimation::default()),
             nav: RefCell::default(),
             windows: RefCell::default(),
@@ -442,6 +454,7 @@ impl Surface {
             launch_links: RefCell::new(Vec::new()),
             handoff: RefCell::new(None),
             js_frame: Cell::new(false),
+            paused: Cell::new(false),
             queued: RefCell::default(),
             frame_callbacks: RefCell::default(),
             background_frames: Cell::new(0),
@@ -533,6 +546,11 @@ impl Surface {
         }
     }
 
+    /// Every surface of this (the main) thread.
+    pub(crate) fn all() -> Vec<Rc<Surface>> {
+        SURFACES.with(|s| s.borrow().values().filter_map(Weak::upgrade).collect())
+    }
+
     /// Starts `config`'s app, replacing what ran.
     pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
         self.stop();
@@ -561,6 +579,7 @@ impl Surface {
         // The displays are there as the app first renders.
         let displays = crate::window_state::displays(self.mtm);
         let links = std::mem::take(&mut *self.launch_links.borrow_mut());
+        let paused = self.paused.get();
         let setup = |control: &EngineControl| {
             if tokens.is_some() {
                 control.set_tokens(tokens);
@@ -575,6 +594,10 @@ impl Surface {
                         nsh_core::PayloadValue::Str(url),
                     )]),
                 );
+            }
+            // A paused surface's next app starts held.
+            if paused {
+                control.set_suspended(true);
             }
         };
         // Remote images download with NSURLSession.
@@ -624,6 +647,7 @@ impl Surface {
         crate::global_shortcut::release(self.key);
         self.js_frame.set(false);
         self.queued.borrow_mut().clear();
+        self.pacer.borrow_mut().clear();
         self.resize_late.set(false);
         self.frame_callbacks.borrow_mut().clear();
         self.background_frames.set(0);
@@ -691,8 +715,8 @@ impl Surface {
         crate::window::resize(self, id, size)
     }
 
-    /// Shows fatal app errors with `f` (development hosts).
-    #[cfg(feature = "dev")]
+    /// Hands the app's errors to `f` (the development panel, or the
+    /// embedding app through [`crate::AppView::set_error_handler`]).
     pub(crate) fn set_error_handler(&self, f: ErrorHandler) {
         *self.on_error.borrow_mut() = Some(f);
     }
@@ -813,7 +837,7 @@ impl Surface {
         };
         let start = Instant::now();
         let r = f();
-        monitor.record_work(start.elapsed(), dirty);
+        monitor.record_part("input", start.elapsed(), dirty);
         r
     }
 
@@ -852,7 +876,7 @@ impl Surface {
         if let (Some(monitor), Some(start)) = (monitor, start) {
             // Core Animation's commit (drawing what changed) included.
             let cost = start.elapsed();
-            monitor.record_work(cost, applied);
+            monitor.record_part("apply", cost, applied);
             if applied {
                 crate::fps::drained(cost);
             }
@@ -868,8 +892,11 @@ impl Surface {
     fn handle(self: &Rc<Self>, message: Message, monitor: Option<&PerfMonitor>) -> bool {
         match message {
             Message::Batch(batch, sent, rasters) => {
-                if let (Some(monitor), Some(sent)) = (monitor, sent) {
-                    monitor.record_latency(sent.elapsed());
+                if let Some(monitor) = monitor {
+                    if let Some(sent) = sent {
+                        monitor.record_latency(sent.elapsed());
+                    }
+                    monitor.record_mounted(&batch.items);
                 }
                 self.mounter.borrow_mut().rasters = rasters;
                 self.apply(&batch);
@@ -945,9 +972,16 @@ impl Surface {
         for (_, at) in self.frame_callbacks.borrow_mut().iter_mut() {
             *at = Some(now);
         }
+        // Waiting views the batch names go in first, as the core sent
+        // them; what it makes out of sight in quantity waits in turn.
+        let plan = self.split(batch);
+        let mut waits = plan.as_ref().map(|p| p.waits.iter());
         crate::access::prepare(batch);
         self.mounter.borrow_mut().begin_batch(&batch.items);
         for item in &batch.items {
+            if waits.as_mut().and_then(Iterator::next) == Some(&true) {
+                continue;
+            }
             self.anim.borrow_mut().apply(item);
             if !matches!(
                 item,
@@ -957,6 +991,15 @@ impl Surface {
             }
         }
         self.mounter.borrow_mut().end_batch(self);
+        if let Some(plan) = plan {
+            let mut pacer = self.pacer.borrow_mut();
+            for tree in plan.trees {
+                pacer.push(tree);
+            }
+            drop(pacer);
+            // What shows goes in with the rest of the batch.
+            self.pace(None);
+        }
         crate::text_input::warm_later(self);
         if let Some(window) = self.root.ns().window() {
             self.set_raster_scale(window.backingScaleFactor());
@@ -968,6 +1011,69 @@ impl Surface {
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.borrow() {
             model.apply(batch);
+        }
+    }
+
+    /// Applies the waiting trees `batch` names, and splits off it what
+    /// may wait ([`crate::pace::plan`]).
+    fn split(self: &Rc<Self>, batch: &MountBatch) -> Option<crate::pace::Plan> {
+        let named = self.pacer.borrow().named_by(&batch.items);
+        if !named.is_empty() {
+            // The flushed views are a batch of their own, which ends before
+            // `batch` begins. The text pictures the engine painted are
+            // `batch`'s: they are kept aside, as ending a batch drops those
+            // it holds.
+            let rasters = std::mem::take(&mut self.mounter.borrow_mut().rasters);
+            self.mounter.borrow_mut().begin_batch(&[]);
+            let mut pacer = self.pacer.borrow_mut();
+            crate::pace::flush(&mut pacer, &named, |items| self.apply_waiting(&items));
+            drop(pacer);
+            self.mounter.borrow_mut().end_batch(self);
+            self.mounter.borrow_mut().rasters = rasters;
+        }
+        let mounter = self.mounter.borrow();
+        crate::pace::plan(&batch.items, |id| mounter.views.contains_key(&id))
+    }
+
+    /// Applies views of the waiting trees: those in view whole, and with a
+    /// `budget` more of the rest ([`crate::pace::run`]).
+    fn pace(self: &Rc<Self>, budget: Option<std::time::Duration>) {
+        let Ok(mut pacer) = self.pacer.try_borrow_mut() else {
+            return;
+        };
+        if pacer.is_empty() || self.mounter.try_borrow_mut().is_err() {
+            return;
+        }
+        let mut applied = false;
+        crate::pace::run(
+            &mut pacer,
+            budget,
+            |tree| self.mounter.borrow().tree_shows(tree),
+            |id| self.mounter.borrow().views.contains_key(&id),
+            |items| {
+                if !applied {
+                    // A batch of their own: the mounter decides what of
+                    // them draws once they are all in (`end_batch`).
+                    self.mounter.borrow_mut().begin_batch(&[]);
+                }
+                applied = true;
+                self.apply_waiting(&items);
+            },
+        );
+        drop(pacer);
+        if applied {
+            self.mounter.borrow_mut().end_batch(self);
+            self.write_animations();
+        }
+    }
+
+    /// Applies one waiting view's items.
+    fn apply_waiting(self: &Rc<Self>, items: &[MountItem]) {
+        for item in items {
+            self.anim.borrow_mut().apply(item);
+            if !matches!(item, MountItem::AnimationBindings { .. }) {
+                self.mounter.borrow_mut().apply(self, item);
+            }
         }
     }
 
@@ -1099,10 +1205,12 @@ impl Surface {
     /// a JS frame request): while it does, a bounds commit mid-scroll
     /// lands on a live frame.
     pub fn wants_frames(&self) -> bool {
-        self.js_frame.get()
+        (self.js_frame.get() && !self.paused.get())
             || !self.queued.borrow().is_empty()
             || self.anim.borrow().animating()
             || !self.frame_callbacks.borrow().is_empty()
+            || self.mounter.try_borrow().is_ok_and(|m| m.wants_ahead())
+            || self.pacer.try_borrow().is_ok_and(|p| !p.is_empty())
     }
 
     /// Whether a batch from the engine is waiting to reach the main thread.
@@ -1409,8 +1517,9 @@ impl Surface {
         let dirty = self.wants_frames();
         quiet(|| self.tick(now));
         let cost = start.elapsed();
-        monitor.record_work(cost, dirty);
+        monitor.record_part("tick", cost, dirty);
         crate::fps::ticked(cost);
+        crate::fps::take_paints(&monitor);
         monitor.vsync(
             Instant::now(),
             std::time::Duration::from_secs_f64(period.max(0.0)),
@@ -1418,6 +1527,7 @@ impl Surface {
     }
 
     fn tick(self: &Rc<Self>, now: f64) {
+        let start = Instant::now();
         let applied = self.apply_queued(FRAME_BATCHES);
         if self.anim.borrow().animating() {
             self.anim.borrow_mut().tick(now);
@@ -1441,19 +1551,41 @@ impl Surface {
             kept.append(&mut added);
             *added = kept;
         }
-        if self.js_frame.replace(false) {
+        if !self.paused.get() && self.js_frame.replace(false) {
             self.control(|c| c.frame());
         }
         // A batch changes more than moves count (clips, deletions); else
         // only a move can show a view put off. A transform counts only
         // when its subtree has deferred drawing or placement, so an
         // endless animation elsewhere does not force a pass every frame.
+        // Waiting views: the scroll may have brought some in; the rest of
+        // the frame's budget goes to more of them.
+        self.pace(Some(crate::pace::BUDGET.saturating_sub(start.elapsed())));
         if applied || crate::sight::moves() != self.revisited.get() {
             self.revisit();
         }
         // A pad hosted above its input's transforms takes the place those
         // transforms show, so it follows them this frame.
         crate::text_input::sync(self);
+        // What is left of the frame draws content about to show.
+        if let Some(left) = DRAW_AHEAD.checked_sub(start.elapsed())
+            && let Ok(mounter) = self.mounter.try_borrow()
+        {
+            mounter.draw_ahead(left);
+        }
+    }
+
+    /// Holds the app's frames and timers, or lets them run again
+    /// ([`crate::AppView::set_paused`]); a frame JS asked for meanwhile
+    /// begins on resuming.
+    pub(crate) fn set_paused(self: &Rc<Self>, paused: bool) {
+        if self.paused.replace(paused) == paused {
+            return;
+        }
+        self.control(|c| c.set_suspended(paused));
+        if !paused {
+            self.ensure_ticking();
+        }
     }
 
     /// Applies the batches that waited for this frame, in order, until
@@ -1500,6 +1632,12 @@ impl Surface {
     /// Draws views whose drawing changed out of sight and that show now
     /// ([`Mounter::draw_when_shown`]); after anything that moves views.
     pub(crate) fn revisit(&self) {
+        // Views moved: waiting trees they bring into view go in now.
+        if self.pacer.try_borrow().is_ok_and(|p| !p.is_empty())
+            && let Some(surface) = find(self.key)
+        {
+            surface.pace(None);
+        }
         // Taken before the pass: a move during it is revisited next frame.
         let moves = crate::sight::moves();
         if let Ok(mounter) = self.mounter.try_borrow() {
@@ -1583,10 +1721,24 @@ pub(crate) fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
 /// Runs `f` with Core Animation's implicit animations off: layers change
 /// at once, as the core said (animations are explicit).
 pub(crate) fn quiet<R>(f: impl FnOnce() -> R) -> R {
+    thread_local! {
+        static DEPTH: Cell<u32> = const { Cell::new(0) };
+    }
     CATransaction::begin();
     CATransaction::setDisableActions(true);
+    let outer = DEPTH.replace(DEPTH.get() + 1) == 0;
     let r = f();
-    CATransaction::commit();
+    DEPTH.set(DEPTH.get() - 1);
+    // The outermost commit is the one that sends what changed to the
+    // render server (a display frame's runs outside any transaction):
+    // timed apart from the work that made the changes.
+    if outer && crate::fps::measuring() {
+        let start = Instant::now();
+        CATransaction::commit();
+        crate::fps::committed(start.elapsed());
+    } else {
+        CATransaction::commit();
+    }
     r
 }
 

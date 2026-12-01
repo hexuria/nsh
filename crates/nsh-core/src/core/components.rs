@@ -726,6 +726,9 @@ pub(super) struct Components {
         FxHashMap<u32, AnswerSlot<Result<crate::share::ShareOutcome, crate::share::ShareError>>>,
     /// The web sign-in session waiting for its callback, if any.
     auth_session: Option<AuthSession>,
+    /// Device-authentication prompts waiting for the platform, by request.
+    device_auths: FxHashMap<u32, AnswerSlot<crate::element::DeviceAuthResult>>,
+    next_device_auth: u32,
     /// Requests on local paths (`pick_paths`, `open_path`, ...), by
     /// request id: their answers.
     file_requests: FxHashMap<u32, FileAnswer>,
@@ -763,6 +766,9 @@ pub(super) struct Components {
     /// The next id of a platform command answering a web view request
     /// (shared by the downloads' commands).
     next_webview_request: u64,
+    /// List item offsets to answer once this commit is laid out
+    /// ([`crate::element::ElementRef::item_offset`]).
+    pub(super) item_offsets: Vec<(NodeId, u32, AnswerSlot<Option<Points>>)>,
     /// The components' own lists, by node.
     virtual_lists: FxHashMap<NodeId, VirtualListState>,
     /// Views JS made, waiting to be in the tree to make their view.
@@ -855,6 +861,8 @@ impl Default for Components {
             next_screen_color: 1,
             shares: FxHashMap::default(),
             auth_session: None,
+            device_auths: FxHashMap::default(),
+            next_device_auth: 1,
             file_requests: FxHashMap::default(),
             next_file_request: 1,
             next_clipboard_read: 1,
@@ -882,6 +890,7 @@ impl Default for Components {
             hovers: Vec::new(),
             downloads: crate::webview::downloads::Downloads::default(),
             next_webview_request: 1,
+            item_offsets: Vec::new(),
             virtual_lists: FxHashMap::default(),
             list_counts: FxHashMap::default(),
             waiting: Vec::new(),
@@ -6216,6 +6225,9 @@ impl<M: TextEngine> Core<M> {
             }
             Action::WebEvaluationTimeout(request) => self.timeout_web_evaluation(request),
             Action::CanvasRenderTimeout(id) => self.timeout_canvas_render(id),
+            Action::ItemOffset(id, index, answer) => {
+                self.components.item_offsets.push((id, index, answer))
+            }
             Action::TransitionTime(id, answer) => {
                 self.components.transition_times.push((id, answer))
             }
@@ -6508,6 +6520,24 @@ impl<M: TextEngine> Core<M> {
                 answer.borrow_mut().deliver(available);
             }
             Action::AuthSession(request, answer) => self.start_auth_session(request, answer),
+            Action::DeviceAuth {
+                reason,
+                allow_device_credential,
+                answer,
+            } => {
+                let id = self.components.next_device_auth;
+                self.components.next_device_auth =
+                    self.components.next_device_auth.wrapping_add(1).max(1);
+                self.components.device_auths.insert(id, answer);
+                let _ = self.apply_op(Op::Command {
+                    id: crate::ROOT_ID,
+                    command: Command::DeviceAuth {
+                        id,
+                        reason,
+                        allow_device_credential,
+                    },
+                });
+            }
             Action::CloseAuthSession => self.close_auth_session(),
             Action::RenderCanvas(request, answer) => self.start_canvas_render(*request, answer),
             Action::FileRequest(request, answer) => {
@@ -7394,6 +7424,17 @@ impl<M: TextEngine> Core<M> {
                     return false;
                 };
                 self.end_auth_session(Some(request), result);
+                true
+            }
+            EventKind::DeviceAuth if id == crate::ROOT_ID => {
+                let Some((request, result)) =
+                    crate::element::device_auth::answer_from_payload(payload)
+                else {
+                    return false;
+                };
+                if let Some(answer) = self.components.device_auths.remove(&request) {
+                    answer.borrow_mut().deliver(result);
+                }
                 true
             }
             EventKind::CanvasImage if id == crate::ROOT_ID => self.answer_canvas_render(payload),

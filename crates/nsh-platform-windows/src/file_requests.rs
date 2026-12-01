@@ -1,6 +1,6 @@
 //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
 //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
-//! `IFileSaveDialog`) owned by the surface's window, opening a file in its
+//! `IFileSaveDialog`, both with `FOS_DONTADDTORECENT`) owned by the surface's window, opening a file in its
 //! app (`ShellExecuteW`), showing it selected in File Explorer
 //! (`SHOpenFolderAndSelectItems`) and the Recycle Bin (`IFileOperation`
 //! with `FOFX_RECYCLEONDELETE`). Each request runs on a thread of its own
@@ -26,12 +26,13 @@ use windows::{
         },
         UI::{
             Shell::{
-                Common::COMDLG_FILTERSPEC, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
-                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
-                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
-                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
+                Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO,
+                FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_RECYCLEONDELETE,
+                FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+                FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog,
+                IFileOpenDialog, IFileOperation, IFileSaveDialog, ILCreateFromPathW, ILFree,
+                IShellItem, SHCreateItemFromParsingName, SHOpenFolderAndSelectItems,
+                SIGDN_FILESYSPATH, ShellExecuteW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -48,7 +49,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let Some(control) = control else { return };
     // A window handle is an address the other thread only hands to the
     // dialog as its owner.
-    let owner = surface.hwnd().0 as isize;
+    let owner = dialog_owner(surface).0 as isize;
     let request = request.clone();
     let spawned = std::thread::Builder::new()
         .name("nsh-paths".into())
@@ -62,8 +63,25 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     }
 }
 
+/// The window a dialog for `surface`'s request is owned by: the app's own
+/// window with the keyboard, the one the person just acted in, else the
+/// surface's window. A second window's code can run in the first window's
+/// core (a print preview's Save as PDF), so its requests come through the
+/// first window's surface: owned by that window, the dialog brought it
+/// forward over the window the person was in and could open hidden behind
+/// it. Owned by the window in front, it opens over that window and keeps it
+/// in front.
+fn dialog_owner(surface: &Surface) -> HWND {
+    let front = crate::window::foreground();
+    if !front.is_invalid() && crate::window::surface_of(front).is_some() {
+        front
+    } else {
+        surface.hwnd()
+    }
+}
+
 /// Runs `f` in a single-threaded COM apartment of this thread.
-fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
+pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
     // SAFETY: COM is initialized for this thread and uninitialized after
     // `f`, which released every interface it made.
     unsafe {
@@ -193,7 +211,7 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
     let Some(control) = control else { return };
     // A window handle is an address the other thread only hands to the
     // dialog as its owner.
-    let owner = surface.hwnd().0 as isize;
+    let owner = dialog_owner(surface).0 as isize;
     let request = request.clone();
     let spawned = std::thread::Builder::new()
         .name("nsh-picker".into())
@@ -212,6 +230,30 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
     }
 }
 
+/// A picked or saved file's name stays out of the shell's recent items (Quick
+/// Access, the app's Jump List): a name can say whose file it is, and the
+/// next person at a shared computer would see it there.
+pub(crate) const NOT_RECENT: FILEOPENDIALOGOPTIONS = FOS_DONTADDTORECENT;
+
+/// The open dialog's options over the dialog's own `base`.
+fn open_options(base: FILEOPENDIALOGOPTIONS, request: &OpenDialog) -> FILEOPENDIALOGOPTIONS {
+    let mut options = base | FOS_FORCEFILESYSTEM | NOT_RECENT;
+    options |= if request.picks_files() {
+        FOS_FILEMUSTEXIST
+    } else {
+        FOS_PICKFOLDERS
+    };
+    if request.multiple {
+        options |= FOS_ALLOWMULTISELECT;
+    }
+    options
+}
+
+/// The save dialog's options over the dialog's own `base`.
+fn save_options(base: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTIONS {
+    base | FOS_FORCEFILESYSTEM | NOT_RECENT
+}
+
 /// The paths picked in the dialog; none when it was cancelled. The
 /// shell's dialog picks files or folders, not both: files and folders pick
 /// files.
@@ -220,17 +262,8 @@ fn pick_paths(owner: HWND, request: &OpenDialog) -> windows::core::Result<Vec<Pa
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+        dialog.SetOptions(open_options(dialog.GetOptions()?, request))?;
         let folders = !request.picks_files();
-        options |= if folders {
-            FOS_PICKFOLDERS
-        } else {
-            FOS_FILEMUSTEXIST
-        };
-        if request.multiple {
-            options |= FOS_ALLOWMULTISELECT;
-        }
-        dialog.SetOptions(options)?;
         let filters: &[FileFilter] = if folders { &[] } else { &request.filters };
         configure(
             &dialog,
@@ -258,7 +291,7 @@ fn pick_save_path(owner: HWND, request: &SaveDialog) -> windows::core::Result<Op
     unsafe {
         let dialog: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+        dialog.SetOptions(save_options(dialog.GetOptions()?))?;
         if let Some(name) = &request.file_name {
             dialog.SetFileName(&HSTRING::from(name.as_str()))?;
         }
@@ -332,4 +365,47 @@ fn trash(path: &Path) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both real shell dialogs keep the recent-items flag after `SetOptions`
+    /// (read back with `GetOptions`), for files, folders and several files.
+    #[test]
+    fn no_dialog_adds_its_file_to_recent_items() {
+        with_com(|| {
+            // SAFETY: COM calls on dialogs this thread creates and drops; none is shown.
+            unsafe {
+                let open: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).unwrap();
+                let base = open.GetOptions().unwrap();
+                for request in [
+                    OpenDialog::files(),
+                    OpenDialog::files().multiple(true),
+                    OpenDialog::folders(),
+                ] {
+                    open.SetOptions(open_options(base, &request)).unwrap();
+                    let read = open.GetOptions().unwrap();
+                    assert!(
+                        read.contains(FOS_DONTADDTORECENT),
+                        "open {request:?}: {read:?}"
+                    );
+                    assert!(
+                        read.contains(FOS_FORCEFILESYSTEM),
+                        "open {request:?}: {read:?}"
+                    );
+                }
+                let save: IFileSaveDialog =
+                    CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).unwrap();
+                save.SetOptions(save_options(save.GetOptions().unwrap()))
+                    .unwrap();
+                let read = save.GetOptions().unwrap();
+                assert!(read.contains(FOS_DONTADDTORECENT), "save: {read:?}");
+                assert!(read.contains(FOS_FORCEFILESYSTEM), "save: {read:?}");
+            }
+        })
+        .unwrap();
+    }
 }

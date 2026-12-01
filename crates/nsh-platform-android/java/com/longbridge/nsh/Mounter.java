@@ -2518,8 +2518,8 @@ final class Mounter {
             }
             case 15: clearJsResponder(); break;
             case 16: {
-                int start = b.getInt(), end = b.getInt();
-                if (v instanceof InputBox) ((InputBox) v).select(start, end);
+                int start = b.getInt(), end = b.getInt(), count = b.getInt();
+                if (v instanceof InputBox) ((InputBox) v).select(start, end, count);
                 break;
             }
             case 49: {
@@ -2681,6 +2681,14 @@ final class Mounter {
                 // `encode.rs` `Command::CloseAuthSession`: the request the app closed.
                 AuthSession.close(b.getInt());
                 break;
+            case 62: {
+                // `encode.rs` `Command::DeviceAuth`: the request, the reason, whether the device credential may be offered.
+                int request = b.getInt();
+                String reason = (String) objects[b.getInt()];
+                boolean allowDeviceCredential = b.getInt() != 0;
+                DeviceAuth.prompt(context, this, request, reason, allowDeviceCredential);
+                break;
+            }
             case 26: {
                 int request = b.getInt();
                 String url = (String) objects[b.getInt()];
@@ -3238,8 +3246,9 @@ final class Mounter {
     }
 
     /** See {@link Native#touch}. */
-    void touches(int phase, int[] ids, int[] targets, int[] pathLengths, int[] paths, float[] coords, boolean[] changed, long time, int activated) {
-        Native.touch(handle(), phase, ids, targets, pathLengths, paths, coords, changed, time, activated);
+    void touches(int phase, int[] ids, int[] targets, int[] pathLengths, int[] paths, float[] coords, double[] samples,
+            boolean[] changed, long time, int activated) {
+        Native.touch(handle(), phase, ids, targets, pathLengths, paths, coords, samples, changed, time, activated);
     }
 
     /** `panActivation` of view {@code id} (points: active x, y, fail x, y; NaN: none), or null. */

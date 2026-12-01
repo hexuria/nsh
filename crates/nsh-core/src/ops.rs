@@ -168,6 +168,12 @@ macro_rules! events {
                 #[allow(unreachable_patterns)]
                 match name {
                     $(events!(@js $prop $($js)?) => Some(EventKind::$variant),)*
+                    // React Native's names for the renamed handlers, which
+                    // apps (and generated ones) still write
+                    "onChangeText" => Some(EventKind::ChangeText),
+                    "onSubmitEditing" => Some(EventKind::SubmitEditing),
+                    "onPressIn" => Some(EventKind::PressDown),
+                    "onPressOut" => Some(EventKind::PressUp),
                     _ => None,
                 }
             }
@@ -274,6 +280,7 @@ events! {
     Share = "onShare": "A [`Command::Share`] request finished (root only; payload: `id`, then `action` (`\"shared\"` with the `target` where the platform names it, or `\"dismissed\"`), or `error` with its `code`; [`crate::share`]).",
     DetentChange = "onDetentChange": "The user moved an iOS sheet dialog to another of its `detents` (dragging it, its grabber, a scroll at its edge, a screen reader; payload: [`EventPayload::Json`], `{ detent }`, [`SheetDetent::change_payload`]).",
     AuthSession = "onAuthSession" as "": "A [`Command::AuthSession`] request finished (root only; payload: `id`, then the callback `url`, `action` `\"cancelled\"`, or `error` with its `code`; [`crate::auth_session`]; never reaches a listener).",
+    DeviceAuth = "onDeviceAuth" as "": "A [`Command::DeviceAuth`] request finished (root only; payload: `id`, `result`; [`crate::element::DeviceAuthResult`]; never reaches a listener).",
 }
 
 /// What an input holds, for the system's autofill and suggestions
@@ -423,9 +430,66 @@ pub struct TouchPoint {
     /// The pen's tilt toward the bottom of the surface, in degrees from
     /// -90 to 90 (the DOM's `tiltY`).
     pub tilt_y: f32,
+    /// The samples the platform merged into this event, oldest first, as
+    /// the DOM's `getCoalescedEvents()` without the last one: a pen moves
+    /// at 120-240 Hz, and when a frame is slow the system hands over only
+    /// its latest position (this point), with the ones before it here.
+    /// Empty when nothing was merged, and for points that did not move.
+    pub coalesced: Vec<CoalescedSample>,
+    /// The pen is used with its eraser end (or the platform's eraser
+    /// mode), as the DOM's eraser button (`buttons & 32`); `pointer_type`
+    /// stays [`PointerType::Pen`].
+    pub eraser: bool,
+    /// The pen's barrel (side) button is held, as the DOM's `buttons & 2`
+    /// for a pen.
+    pub barrel: bool,
+}
+
+/// A pointer sample merged into a [`TouchPoint`] (its
+/// [`coalesced`](TouchPoint::coalesced) list), in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoalescedSample {
+    /// Position in the surface.
+    pub page: Point<Points>,
+    /// Position in the point's `target`.
+    pub location: Point<Points>,
+    /// How hard the pointer pressed, as [`TouchPoint::pressure`].
+    pub pressure: f32,
+    /// The pen's tilt, as [`TouchPoint::tilt_x`].
+    pub tilt_x: f32,
+    /// The pen's tilt, as [`TouchPoint::tilt_y`].
+    pub tilt_y: f32,
+    /// When the device took the sample, in the clock of
+    /// [`TouchEvent::timestamp`].
+    pub timestamp: f64,
 }
 
 impl TouchPoint {
+    /// Appends a merged sample at `page` (surface points) to
+    /// [`coalesced`](Self::coalesced), its `location` placed as this
+    /// point's (the target's offset from the surface is the same).
+    pub fn push_coalesced(
+        &mut self,
+        page: Point<Points>,
+        pressure: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        timestamp: f64,
+    ) {
+        let location = Point {
+            x: Points(page.x.0 + self.location.x.0 - self.page.x.0),
+            y: Points(page.y.0 + self.location.y.0 - self.page.y.0),
+        };
+        self.coalesced.push(CoalescedSample {
+            page,
+            location,
+            pressure,
+            tilt_x,
+            tilt_y,
+            timestamp,
+        });
+    }
+
     /// The pressure of a pointer without pressure sensing in a `phase`
     /// event, `changed` telling whether the point is the one the event is
     /// about: 0.5 while down, 0 once lifted (the DOM's default).
@@ -1201,12 +1265,27 @@ impl EventPayload {
 
 impl TouchEvent {
     /// Folds a later move into this pending one: the later positions,
-    /// changed if either moved them, and either's activated pan.
+    /// changed if either moved them, and either's activated pan. A point
+    /// this one moved keeps its samples: they go before the later ones in
+    /// [`TouchPoint::coalesced`], with this event's own position.
     pub fn merge_move(&mut self, later: TouchEvent) {
         let mut later = later;
         for p in &mut later.points {
-            if let Some(old) = self.points.iter().find(|o| o.id == p.id) {
+            if let Some(old) = self.points.iter_mut().find(|o| o.id == p.id) {
                 p.changed |= old.changed;
+                if old.changed {
+                    let mut samples = std::mem::take(&mut old.coalesced);
+                    samples.push(CoalescedSample {
+                        page: old.page,
+                        location: old.location,
+                        pressure: old.pressure,
+                        tilt_x: old.tilt_x,
+                        tilt_y: old.tilt_y,
+                        timestamp: self.timestamp,
+                    });
+                    samples.append(&mut p.coalesced);
+                    p.coalesced = samples;
+                }
             }
         }
         later.activated = later.activated.or(self.activated);
@@ -2603,11 +2682,31 @@ pub enum Command {
     #[doc(hidden)]
     CancelPress,
     /// Select a range of an input (UTF-16 units; equal for a caret).
+    ///
+    /// Platforms do not carry this one out: the core follows every one
+    /// with a [`Command::SetSelectionAt`] for the same view, which they do.
+    /// It stays in the mount stream for what only watches it. Code that
+    /// writes mount items itself, not through the core, must send the pair
+    /// too, or no platform moves the selection.
     SetSelection {
         /// Start.
         start: u32,
         /// End.
         end: u32,
+    },
+    /// The [`Command::SetSelection`] before it as platforms apply it, with
+    /// the input's edit count the selection was written against: the
+    /// platform drops it when the user edited since, as with a value. Only
+    /// the core makes it (a separate variant so the public one keeps its
+    /// shape).
+    #[doc(hidden)]
+    SetSelectionAt {
+        /// Start.
+        start: u32,
+        /// End.
+        end: u32,
+        /// The input's edit count when the selection was written.
+        count: u32,
     },
     /// Insert text into an input in place of its selection, as the user's
     /// edit: the input's `maxLength` and line rules apply, `onChangeText`
@@ -2766,6 +2865,17 @@ pub enum Command {
     /// ([`crate::element::close_auth_session`]), and the core has answered
     /// it as cancelled already. A session no longer showing is left alone.
     CloseAuthSession(u32),
+    /// Show the device-authentication prompt (on the root) and report its
+    /// result as [`EventKind::DeviceAuth`] `id` (`result`: `yes`, `no`,
+    /// `notAvailable`, `cancelled` or `lockedOut`).
+    DeviceAuth {
+        /// The request.
+        id: u32,
+        /// Why the app asks, shown by the system.
+        reason: String,
+        /// Whether the device credential may be offered besides biometrics.
+        allow_device_credential: bool,
+    },
     /// Let the user pick a color anywhere on the screen (on the root; a
     /// color picker's eyedropper, [`crate::element::ambient::pick_screen_color`]):
     /// the system's color sampler or the browser's `EyeDropper`. Report it
@@ -3396,6 +3506,14 @@ pub enum Prop {
     /// An input's caret (Rust components; TS sets the `caretColor` style
     /// key or `caret-*`).
     CaretColor(Option<Color>),
+    /// An input takes a secondary press (a right click, a Control-click)
+    /// on the desktops although the pointer does not reach it
+    /// (`pointerEvents: none` on it or a view around it), and opens its own
+    /// edit menu ([`crate::ViewProps::secondary_press_through`]). Set by
+    /// components (`Input::secondary_press_through`), never by JS; an
+    /// element no longer setting it goes back to false.
+    #[prop(reset = Prop::SecondaryPressThrough(false))]
+    SecondaryPressThrough(bool),
     /// `autoComplete` (iOS: also `textContentType`): what an input holds, for
     /// autofill (React Native's values, e.g. "username", "current-password",
     /// "new-password", "one-time-code", "email", "tel", "postal-code", "cc-number",
@@ -3908,7 +4026,68 @@ pub enum Op {
 
 #[cfg(test)]
 mod tests {
-    use super::EventKind;
+    use super::{EventKind, TouchEvent, TouchPhase, TouchPoint};
+    use crate::geometry::{Point, Points};
+
+    fn pen_move(x: f32, pressure: f32, timestamp: f64) -> TouchEvent {
+        let page = Point {
+            x: Points(x),
+            y: Points(10.0),
+        };
+        let mut point = TouchPoint {
+            id: 1,
+            target: 2,
+            path: Vec::new(),
+            page,
+            location: Point {
+                x: Points(x - 5.0),
+                y: Points(0.0),
+            },
+            changed: true,
+            pointer_type: super::PointerType::Pen,
+            pressure,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            coalesced: Vec::new(),
+            eraser: false,
+            barrel: false,
+        };
+        // A sample the platform merged in, half a step back.
+        point.push_coalesced(
+            Point {
+                x: Points(x - 0.5),
+                y: Points(10.0),
+            },
+            pressure,
+            0.0,
+            0.0,
+            timestamp - 4.0,
+        );
+        TouchEvent {
+            phase: TouchPhase::Move,
+            timestamp,
+            points: vec![point],
+            activated: None,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Moves merged in one engine turn keep the pen's samples in order:
+    /// the earlier event's (its own position last), then the later one's.
+    #[test]
+    fn merged_moves_keep_their_samples() {
+        let mut pending = pen_move(20.0, 0.25, 100.0);
+        pending.merge_move(pen_move(30.0, 0.75, 108.0));
+        let point = &pending.points[0];
+        assert_eq!(point.page.x.0, 30.0);
+        let xs: Vec<f32> = point.coalesced.iter().map(|c| c.page.x.0).collect();
+        assert_eq!(xs, [19.5, 20.0, 29.5]);
+        let times: Vec<f64> = point.coalesced.iter().map(|c| c.timestamp).collect();
+        assert_eq!(times, [96.0, 100.0, 104.0]);
+        // `location` keeps the target's offset from the surface.
+        assert_eq!(point.coalesced[0].location.x.0, 14.5);
+        assert_eq!(point.coalesced[1].pressure, 0.25);
+    }
 
     /// Android reads an event's kind by its index in [`EventKind::ALL`], so
     /// `Native.java`'s codes must follow this order: a kind inserted here

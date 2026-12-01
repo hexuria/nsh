@@ -21,12 +21,70 @@ cargo build -p nsh-macos-host                     # ./target/debug/nsh-macos-hos
 cargo test -p nsh-platform-macos --test native -- --ignored # desktop session required
 # Editor/RichEditor focus restoration and stale-target checks:
 NSH_MODAL_FOCUS_CHECK_ONLY=1 cargo test -p nsh-platform-macos --test native -- --ignored
+# Native agent window picking, named clicks and targeted keyboard focus:
+NSH_NATIVE_AGENT_CHECK_ONLY=1 cargo test -p nsh-platform-macos --features dev-agent --test native -- --ignored
+# Production agent listener startup, authenticated presses, reload and shutdown:
+NSH_AGENT_LISTENER_CHECK_ONLY=1 cargo test -p nsh-platform-macos --features dev-agent --test native -- --ignored
 # Mounting rows that are not virtualized, measured alone (tests/native/mount.rs):
 NSH_MOUNT_BENCH_ONLY=1 cargo test --release -p nsh-platform-macos --test native -- --ignored
 ```
 
 Features: `js` (default; JS apps; without it the crate only runs Rust apps and links no QuickJS) and `dev` (the dev
 server client, log forwarding, the error overlay: `dev.rs`). The runtime needs macOS 14 (`NSView`'s display links).
+
+The native agent checks use the same single AppKit test binary and require a desktop
+session. With `dev-agent` the adapter checks also run in its full `--ignored` suite.
+They exercise the real mounted model through selector-based presses and targeted
+keys, without a protocol server. Application focus is compared with AppKit's
+observed activation and key-window state; a session that cannot activate the app
+reports that limitation.
+
+The separate `NSH_AGENT_LISTENER_CHECK_ONLY=1` process case requires a debug build
+with `dev-agent` and without `gpui-agent-server`. It configures a random token and
+an ephemeral loopback address before constructing the AppView, starting the real
+shared protocol listener. It checks hello, authentication, snapshots and a native
+button press, then remounts through `AppView::load` (the same operation used by
+the dev host's Cmd+R). Reload replaces the engine and mounted content and resets
+the agent model; it keeps the Surface and its listener worker. A fresh connection
+on the same address must see the new generation. Dropping the AppView and closing
+its window must refuse connections within two seconds, with a watchdog bounding
+main-thread destruction as well as the connection wait. Ordinary native cases
+clear `GPUI_AGENT` before creating surfaces.
+
+## GPUI-agent development tooling
+
+The debug TSX development host includes the shared `nsh-gpui-agent` adapter
+through `nsh-platform-macos/dev-agent`. This requires a debug development host:
+build the `nsh` CLI from a source checkout and run that binary. Distributed
+`nsh` ships an optimized host, which starts no shared listener.
+
+```sh
+cargo build -p nsh-cli
+export GPUI_AGENT=1
+export GPUI_AGENT_ADDR=127.0.0.1:17421
+export GPUI_AGENT_TOKEN="$(openssl rand -hex 32)"
+./target/debug/nsh run examples/gallery/App.tsx --target macos
+```
+
+Keep the host running and use the same environment in another terminal:
+
+```sh
+gpui-agent hello
+gpui-agent snapshot --pretty
+gpui-agent click <target-id>
+gpui-agent screenshot --inline --out gallery.png
+```
+
+Choose a target ID from the snapshot. The desktop adapter supports native press,
+scroll, hover, drag, viewport resizing and inline PNG screenshots. The token is
+required and the listener accepts only loopback addresses. Keep tokens out of logs
+and checked-in files. Reloading resets the semantic model; closing the surface stops
+its worker. Packaged apps do not enable this feature, and optimized development
+hosts do not start the shared listener. Rust-root apps use their own runner rather
+than this TSX development host.
+
+The existing `gpui-agent` and `gpui-agent-server` features and in-process APIs are
+unchanged. If `gpui-agent-server` is also enabled, only the private server starts.
 
 ## Dialog fades
 
@@ -121,7 +179,11 @@ belong to the app, which owns retention and its storage budget.
   (`NshView::redraw`: a plain `CALayer` sublayer whose delegate draws in `drawLayer:inContext:`, above the decoration
   behind the view and below its children); no view uses `drawRect:`, every view uses `updateLayer` and gets no backing
   store. Implicit animations are off for every change NSH makes (`surface::quiet`; the content layer's delegate
-  answers no action). A backdrop (a material from `macos={{ backdrop }}`, glass or a blur) is the view's first
+  answers no action). Content layers, images, shader frames and transition snapshots use the scale a view is shown
+  at (`view::backing_scale_of`: the window's backing scale times the scaling of its ancestors' bounds, as when a host
+  zooms its window's content or fits an embedded app into a smaller view). A content layer takes it when it is made
+  and again when its view moves to a window or the window's backing changes (`rescale`), not when an ancestor's
+  bounds change later. A backdrop (a material from `macos={{ backdrop }}`, glass or a blur) is the view's first
   subview, below its fill layer and effects; see "Not implemented, or different".
 - **Why not `drawRect:`**: `drawRect:` views are redrawn by AppKit's display pass whenever a scroll moves their
   container; plain content layers are not, and are drawn again only when their content or size changes. A canvas
@@ -148,6 +210,14 @@ belong to the app, which owns retention and its storage budget.
   demo's pulsing sparklines redrew all 22 rows at 120 Hz). A canvas in sight redraws only the area its changed values
   cover (`NshView::redraw_rect`: `setNeedsDisplayInRect:` on the content layer; `docs/dev/canvas.md`, "Partial
   redraws").
+- **A batch that makes hundreds of views out of sight is spread over frames** (`pace.rs`): a list row mounting out of
+  sight (overscan, a long reply) came as one batch of 400 and more views, and its creation and the Core Animation
+  commit sending their layers to the render server took one frame of 90 ms. Of a batch making 64 views or more, the
+  trees made under views that exist already wait unless they show once the rest is applied (`Mounter::tree_shows`:
+  their parent's visible content, `sight.rs`); waiting trees come a level at a time, each view whole, within 4 ms and
+  32 views a frame, those within a scroll view's size of showing first. A tree a scroll brings in comes at once, and a
+  later batch naming a view of a waiting tree applies that tree first, so views change in the order the core sent.
+  Nothing waits in a batch that animates its layout, nor a tree that anything else in the batch names.
 - **Trackpad scrolls are shown in step with the display** (`scroll.rs`, `Resampled`): gesture and momentum events
   are resampled to the display's frames. Mouse wheels (no phases) still move at once. Anything else that moves the
   view (a drag, an animated scroll, a spring back) first shows where the events got to (`settle`).
@@ -473,7 +543,12 @@ The paths below keep their existing behavior:
   (`Keystroke::reloads`), so the dev host's reload monitor gets it. An auto-repeat (`isARepeat`) of a binding without
   `repeat` is consumed silently. A surface takes the key while the
   window's first responder is inside its root (a field or hosted view there counts as editing: `when`), or is the
-  window itself. The key is read as `Keystroke`: virtual key codes for named and function keys, else the character
+  window itself. An `AppView` hosted in another surface's views shares its window's keys with the surfaces around it;
+  `AppView::set_key_precedence` settles a key both bind: `Focus` (the default) leaves it to the focus and the
+  monitors' order, `First` gives the hosted app the keys it binds wherever the focus is, and every key while one of
+  its text inputs or hosted views has the focus (while it shows: the surfaces around it skip them), except its host
+  keys (`AppView::set_host_keys`, a way out such as closing it), `Last` leaves them to the surfaces around it.
+  `AppView::focus` gives the hosted app the keyboard. The key is read as `Keystroke`: virtual key codes for named and function keys, else the character
   without modifiers (`charactersByApplyingModifiers:` with none when Shift is held, so Shift+/ is `shift+/`), the US
   layout's (`input::us_key`) when that is not ASCII. The monitor lives as long as the surface: an empty table costs a
   map lookup per key, and the app stopping removes it.

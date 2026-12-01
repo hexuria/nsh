@@ -47,6 +47,7 @@ mod mount;
 mod native;
 mod navigation;
 mod net;
+mod pace;
 mod picker;
 mod screen_color;
 pub mod scroll;
@@ -69,6 +70,8 @@ mod visual;
 pub mod window;
 mod window_state;
 
+pub use block2;
+pub use keymap::keystroke as keystroke_of;
 pub use nsh_core::platform::{Appearance, Locale};
 pub use nsh_engine::{
     App, Bundle, ByteSize, CacheLocation, CacheOptions, CachePolicy, Limits, Root, perf,
@@ -85,6 +88,7 @@ pub use crate::{
         set_components, set_ui_sets,
     },
     image::AssetBase,
+    keymap::KeyPrecedence,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     text::CoreTextEngine,
 };

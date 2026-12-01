@@ -311,7 +311,7 @@ impl AppView {
         options: AppOptions,
         composed: bool,
     ) -> windows::core::Result<Rc<AppView>> {
-        let surface = Surface::new(initial_environment());
+        let surface = Surface::new(initial_environment(parent.is_none()));
         surface.appearance.set(options.appearance);
         if options.notifications {
             crate::notifications::start_app(
@@ -488,6 +488,15 @@ impl AppView {
         self.surface.start(config);
     }
 
+    /// Hears the errors of the apps this view runs, on the main thread
+    /// after they are logged: an uncaught exception or rejection, a load
+    /// that failed, a budget the app ran over ([`AppOptions::limits`]). An
+    /// embedding app shows them in its own UI. One handler; setting another
+    /// replaces it (in development, the error panel's).
+    pub fn set_error_handler(&self, handler: impl Fn(&str) + 'static) {
+        self.surface.set_error_handler(Box::new(handler));
+    }
+
     /// The login item of the app this view runs: the standalone app's alone
     /// ([`run_app`]'s view, not one embedded in another app, also while the
     /// standalone app runs on this thread), when its runner says.
@@ -563,8 +572,12 @@ impl AppView {
     }
 }
 
-fn initial_environment() -> Environment {
+/// `top_level`: the window is the app's own. An embedded view's window is
+/// a child of the embedding app's — the command dispatcher ignores its
+/// tray commands, so it has no tray (`Tray.available()`).
+fn initial_environment(top_level: bool) -> Environment {
     Environment {
+        tray: top_level,
         window: Size::new(px(0.0), px(0.0)),
         color_scheme: ColorScheme::Light,
         os: Os::Windows,
@@ -889,6 +902,14 @@ mod tests {
     }
 
     #[test]
+    fn an_app_view_accepts_an_error_handler() {
+        let view = AppView::new(None, AppOptions::default()).unwrap();
+        view.set_error_handler(|_| {});
+        // SAFETY: the test's own window.
+        let _ = unsafe { DestroyWindow(view.hwnd()) };
+    }
+
+    #[test]
     fn transparent_window_is_borderless_and_composed() {
         let view = AppView::new(
             None,
@@ -920,6 +941,15 @@ mod tests {
         }
         // SAFETY: the test's own window.
         let _ = unsafe { DestroyWindow(view.hwnd()) };
+    }
+
+    /// `Tray.available()` is only an app's own window's: an embedded
+    /// view's window is a child, whose tray commands the dispatcher
+    /// ignores.
+    #[test]
+    fn only_a_top_level_window_reports_a_tray() {
+        assert!(!super::initial_environment(false).tray);
+        assert!(super::initial_environment(true).tray);
     }
 
     #[test]

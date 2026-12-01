@@ -7000,7 +7000,13 @@ class Player {
         if (el?._field) el._field.blur();
         else document.activeElement?.blur?.();
         break;
-      case "setSelection": el?._field?.setSelectionRange(args[0], args[1]); break;
+      case "setSelection": {
+        // Written against an older text than the user's edits: a late one
+        // would pull the caret into live typing, as a stale value would.
+        const field = el?._field;
+        if (field && args[2] >= field._count) field.setSelectionRange(args[0], args[1]);
+        break;
+      }
       case "insertText": {
         // As the user's typing: the browser's undo history keeps it and
         // `input` reports it. `execCommand` edits the focused field only.
@@ -9473,7 +9479,10 @@ class Player {
         changed: id === changedId,
         pointerType: p.pointerType,
         pressure: p.pressure, tiltX: p.tiltX, tiltY: p.tiltY,
+        eraser: !!p.eraser, barrel: !!p.barrel,
+        coalesced: id === changedId ? p.coalesced ?? [] : [],
       });
+      if (id === changedId) p.coalesced = [];
     }
     if (!points.length) return;
     // The keys held when the changed pointer went down, as its press's.
@@ -9533,6 +9542,7 @@ class Player {
       x, y, layer, startX: x, startY: y, t: performance.now(), vx: 0, vy: 0,
       pointerType: e.pointerType,
       pressure: e.pressure, tiltX: e.tiltX || 0, tiltY: e.tiltY || 0,
+      ...penButtons(e),
       touchPath: chain.filter((v) => v._events.has("onTouch")).map((v) => v._id),
       ...(isField ? { press: null } : link ? { press: link } : this.pickPress(chain)),
       // What presses report: the modifier keys at the press and its clicks.
@@ -9683,6 +9693,10 @@ class Player {
     p.pressure = e.pressure;
     p.tiltX = e.tiltX || 0;
     p.tiltY = e.tiltY || 0;
+    Object.assign(p, penButtons(e));
+    // Coalesced samples stay empty: reading the browser's event history on
+    // every move costs more than the frozen touch path allows.
+    p.coalesced = [];
     this.track(p, now);
     const tx = x - p.startX;
     const ty = y - p.startY;
@@ -10000,4 +10014,11 @@ class Player {
     if (t.el._gestures?.rotation) this.call((w) => w.nsh_transform_gesture(t.el._id, 1, 2, rotation));
     this.pointers.clear();
   }
+}
+
+/** A pen's eraser end (the DOM's eraser button, `buttons & 32`) and held
+ * barrel button (`buttons & 2`) in pointer event `e`. */
+function penButtons(e) {
+  const pen = e.pointerType === "pen";
+  return { eraser: pen && (e.buttons & 32) !== 0, barrel: pen && (e.buttons & 2) !== 0 };
 }

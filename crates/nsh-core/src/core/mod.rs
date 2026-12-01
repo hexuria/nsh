@@ -71,6 +71,21 @@ use crate::{
 /// id -> key indirection on hot paths.
 type Key = u32;
 
+/// Queues a selection for `id` as platforms receive it: the public
+/// [`Command::SetSelection`] (what only watches the mount stream reads it),
+/// then the [`Command::SetSelectionAt`] the platforms carry out, with the edit
+/// count it was written against.
+fn push_selection(
+    commands: &mut Vec<(NodeId, Command)>,
+    id: NodeId,
+    start: u32,
+    end: u32,
+    count: u32,
+) {
+    commands.push((id, Command::SetSelection { start, end }));
+    commands.push((id, Command::SetSelectionAt { start, end, count }));
+}
+
 /// A raw text run with no node of its own ([`Core::runs`]).
 struct Run {
     text: String,
@@ -1094,6 +1109,10 @@ struct TextContext<P> {
     laid_out: Option<LaidText>,
     /// New test metadata must be mounted even when the glyphs are unchanged.
     metadata_changed: bool,
+    /// `text-pretty`: a short last line takes words from the lines above
+    /// ([`pretty_width`]), with the last width asked for and what it gave
+    /// (`NAN` for none). Boxed: few texts say it.
+    pretty: Option<Box<(f32, Points)>>,
 }
 
 /// A text measures `size` at every maximum width from `narrowest` to
@@ -1137,6 +1156,7 @@ impl<P> TextContext<P> {
             baseline: None,
             laid_out: None,
             metadata_changed: false,
+            pretty: None,
         }
     }
     /// Remount metadata in the same box, keeping any fitted font sizes.
@@ -2625,7 +2645,7 @@ impl<M: TextEngine> Core<M> {
             | Op::Placeholder { id }
             | Op::Command { id, .. } = op
         {
-            self.materialize_run(id);
+            self.materialize_run(id)?;
         }
         match op {
             Op::Evaluate {
@@ -2655,6 +2675,11 @@ impl<M: TextEngine> Core<M> {
                     return Err(ApplyError::IdOutOfRange(id));
                 }
                 if self.fold_runs {
+                    // A run kept without a node is a live one for the
+                    // quota too: `alloc` cannot see it.
+                    if self.nodes.len().saturating_add(self.runs.len()) >= self.max_nodes {
+                        return Err(ApplyError::TooManyNodes(self.max_nodes));
+                    }
                     self.runs.insert(
                         id,
                         Run {
@@ -2963,8 +2988,23 @@ impl<M: TextEngine> Core<M> {
                 Ok(())
             }
             Op::Command { id, command } => {
-                self.key(id)?;
-                self.commands.push((id, command));
+                let key = self.key(id)?;
+                // A selection written against the text the writer last saw
+                // is stale the moment the user edits again: it goes with
+                // the input's edit count, as a value does.
+                match command {
+                    // The count is always the core's own.
+                    Command::SetSelection { start, end }
+                    | Command::SetSelectionAt { start, end, .. } => {
+                        let count = self.nodes[key as usize]
+                            .input
+                            .as_ref()
+                            .map(|input| input.count)
+                            .unwrap_or(0);
+                        push_selection(&mut self.commands, id, start, end, count);
+                    }
+                    command => self.commands.push((id, command)),
+                }
                 Ok(())
             }
         }
@@ -3483,6 +3523,14 @@ impl<M: TextEngine> Core<M> {
         for (id, answer) in std::mem::take(&mut self.components.scroll_positions) {
             answer.borrow_mut().deliver(self.list_scroll_position(id));
         }
+        for (id, index, answer) in std::mem::take(&mut self.components.item_offsets) {
+            let offset = self
+                .key(id)
+                .ok()
+                .and_then(|k| self.nodes[k as usize].list.as_ref())
+                .map(|l| Points(l.item_offset(index)));
+            answer.borrow_mut().deliver(offset);
+        }
         // And their transitions' time, with this commit's styles.
         for (id, answer) in std::mem::take(&mut self.components.transition_times) {
             answer.borrow_mut().deliver(self.transition_time(id));
@@ -3793,7 +3841,8 @@ impl<M: TextEngine> Core<M> {
 
     fn alloc(&mut self, id: NodeId, kind: Kind) -> Result<Key, ApplyError> {
         let idx = id as usize;
-        if self.nodes.len() >= self.max_nodes {
+        // Runs kept without a node (`runs`) are live nodes for the quota.
+        if self.nodes.len().saturating_add(self.runs.len()) >= self.max_nodes {
             return Err(ApplyError::TooManyNodes(self.max_nodes));
         }
         if idx > self.slots.extent().saturating_add(self.max_nodes) {
@@ -6102,6 +6151,16 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::VIEW_PROPS;
                 }
             }
+            Prop::SecondaryPressThrough(value) => {
+                // A view prop, though only inputs read it: the hosts decide
+                // with it where they read `pointerEvents`, in the views'
+                // props, while picking.
+                let props = node.props.get_or_insert_default();
+                if props.secondary_press_through != value {
+                    props.secondary_press_through = value;
+                    flags |= dirty::VIEW_PROPS;
+                }
+            }
             Prop::Accessibility(prop) => {
                 // A label changing on mounted props goes alone: it is
                 // the one that follows app state (a count, a value).
@@ -6495,8 +6554,8 @@ impl<M: TextEngine> Core<M> {
                     Prop::Selection(start, end) => {
                         // Applied after the batch's value.
                         let id = node.id;
-                        self.commands
-                            .push((id, Command::SetSelection { start, end }));
+                        let count = input.count;
+                        push_selection(&mut self.commands, id, start, end, count);
                         return Ok(());
                     }
                     _ => return Ok(()),
@@ -6567,13 +6626,20 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// Gives run `id` its node, in its block if it is in one (for any use
-    /// other than holding text as a block's only child).
-    pub(super) fn materialize_run(&mut self, id: NodeId) {
+    /// other than holding text as a block's only child). The run is out of
+    /// `runs` while its node is made, so `alloc` does not count it twice;
+    /// it goes back when that fails, so a block never loses its text to a
+    /// failed allocation.
+    pub(super) fn materialize_run(&mut self, id: NodeId) -> Result<(), ApplyError> {
         let Some(run) = self.runs.remove(&id) else {
-            return;
+            return Ok(());
         };
-        let Ok(key) = self.alloc(id, Kind::RawText) else {
-            return;
+        let key = match self.alloc(id, Kind::RawText) {
+            Ok(key) => key,
+            Err(e) => {
+                self.runs.insert(id, run);
+                return Err(e);
+            }
         };
         self.nodes[key as usize].text = run.text;
         if run.block != NO_KEY {
@@ -6581,6 +6647,7 @@ impl<M: TextEngine> Core<M> {
             let parent = self.nodes[run.block as usize].id;
             let _ = self.insert(parent, id, None);
         }
+        Ok(())
     }
 
     /// The text of the run text block or span `key` holds without a node.
@@ -6603,12 +6670,12 @@ impl<M: TextEngine> Core<M> {
             if self.fold_run(parent, parent_id, child_id, before) {
                 return Ok(());
             }
-            self.materialize_run(child_id);
+            self.materialize_run(child_id)?;
             if let Some(b) = before {
-                self.materialize_run(b);
+                self.materialize_run(b)?;
             }
             if let Some(&run) = self.folded.get(&parent) {
-                self.materialize_run(run);
+                self.materialize_run(run)?;
             }
         }
         let child = self.key(child_id)?;
@@ -8005,18 +8072,30 @@ impl<M: TextEngine> Core<M> {
     /// CSS's `white-space` and `user-select: auto` do, and `selection:bg-*`
     /// reaches the texts inside (Tailwind's `& *::selection`). One walk up.
     fn inherited_text_props(&self, key: Key) -> (Option<bool>, Option<bool>, Option<Color>) {
+        let (no_wrap, selectable, highlight, _) = self.inherited_text_wrap(key);
+        (no_wrap, selectable, highlight)
+    }
+
+    /// [`Core::inherited_text_props`] and whether its lines wrap
+    /// `text-pretty`, which inherits with `white-space` (the same classes
+    /// set both).
+    fn inherited_text_wrap(&self, key: Key) -> (Option<bool>, Option<bool>, Option<Color>, bool) {
         let (mut no_wrap, mut selectable, mut highlight) = (None, None, None);
+        let mut pretty = None;
         let mut k = key;
         while k != NO_KEY && (no_wrap.is_none() || selectable.is_none() || highlight.is_none()) {
             let node = &self.nodes[k as usize];
             if let Some(c) = node.class_props.as_deref() {
+                if no_wrap.is_none() && c.no_wrap.is_some() {
+                    pretty = Some(c.pretty);
+                }
                 no_wrap = no_wrap.or(c.no_wrap);
                 selectable = selectable.or(c.selectable);
                 highlight = highlight.or(c.selection_color);
             }
             k = node.parent;
         }
-        (no_wrap, selectable, highlight)
+        (no_wrap, selectable, highlight, pretty.unwrap_or(false))
     }
 
     /// The nearest `textAlign` set on a view around `key`.
@@ -8069,7 +8148,7 @@ impl<M: TextEngine> Core<M> {
         let max_lines = class.and_then(|c| c.number_of_lines).unwrap_or(0);
         let ellipsize = class.and_then(|c| c.ellipsize).unwrap_or_default();
         let inherited = self.inherited_text_style(key);
-        let (no_wrap, selectable, highlight) = self.inherited_text_props(key);
+        let (no_wrap, selectable, highlight, pretty) = self.inherited_text_wrap(key);
         let (align, physical) = node
             .text_style
             .text_align
@@ -8123,12 +8202,17 @@ impl<M: TextEngine> Core<M> {
         let cx = self.text_cx(layout);
         cx.deferred = deferred;
         cx.spacers = spacers;
+        let pretty_changed = cx.pretty.is_some() != pretty;
+        if pretty_changed {
+            cx.pretty = pretty.then(|| Box::new((f32::NAN, Points::ZERO)));
+            cx.laid_out = None;
+        }
         if *cx.text == text && cx.alignments == alignments {
             if inserted {
                 // New attachment views: placed with the next final layout.
                 cx.laid_out = None;
             }
-            return inserted;
+            return inserted || pretty_changed;
         }
         if cx.text.test_ids != text.test_ids
             && !inserted
@@ -8169,6 +8253,9 @@ impl<M: TextEngine> Core<M> {
         cx.prepared = None;
         cx.min_content = None;
         cx.laid_out = None;
+        if let Some(p) = &mut cx.pretty {
+            p.0 = f32::NAN;
+        }
         if !same_layout {
             cx.layout_hash = cx.alignments.layout_hash(&cx.text);
             cx.cache = None;
@@ -9368,6 +9455,21 @@ impl<M: TextEngine> Core<M> {
                 if height < content.size.height {
                     content.origin.y += align_vertical.of(content.size.height - height);
                     content.size.height = height;
+                }
+            }
+            if cx.pretty.is_some() && fit.is_none() {
+                // Lines broken narrower than the box, where they go in it
+                // as the text is aligned.
+                let width = pretty_width(engine, cx, content.size.width);
+                let spare = content.size.width - width;
+                if spare > Points::ZERO {
+                    content.origin.x += match cx.text.align {
+                        TextAlign::Center => spare * 0.5,
+                        TextAlign::Right => spare,
+                        TextAlign::Auto if cx.text.rtl => spare,
+                        _ => Points::ZERO,
+                    };
+                    content.size.width = width;
                 }
             }
             if let Some((text, layout)) = cx.remount_metadata(content) {
@@ -10572,10 +10674,12 @@ fn ceil_to_pixel(value: Points, ratio: f32) -> Points {
 fn scroll_extent(l: &taffy::Layout) -> Size<Points> {
     let o = l.scrollable_overflow_rect;
     size_pt(
-        l.size.width.max(l.border.left + o.right + l.padding.right),
+        l.size
+            .width
+            .max(l.border.left + o.right() + l.padding.right),
         l.size
             .height
-            .max(l.border.top + o.bottom + l.padding.bottom),
+            .max(l.border.top + o.bottom() + l.padding.bottom),
     )
 }
 
@@ -10635,10 +10739,17 @@ fn rounded(
     out.padding.top = span(top, top + layout.padding.top, ry);
     out.padding.bottom = span(bottom - layout.padding.bottom, bottom, ry);
     let o = layout.scrollable_overflow_rect;
-    out.scrollable_overflow_rect.left = span(x, x + o.left, rx);
-    out.scrollable_overflow_rect.right = span(x, x + o.right, rx);
-    out.scrollable_overflow_rect.top = span(y, y + o.top, ry);
-    out.scrollable_overflow_rect.bottom = span(y, y + o.bottom, ry);
+    // Taffy packs the scroll-origin directions into the rectangle's signs;
+    // keep them, and keep the origin inside the rounded rectangle.
+    out.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+        taffy::Rect {
+            left: span(x, x + o.left(), rx).min(0.0),
+            right: span(x, x + o.right(), rx).max(0.0),
+            top: span(y, y + o.top(), ry).min(0.0),
+            bottom: span(y, y + o.bottom(), ry).max(0.0),
+        },
+        o.is_reversed(),
+    );
     out
 }
 
@@ -10923,7 +11034,7 @@ fn measure_leaf<M: TextEngine>(
         && let Some(LeafContext::Text(cx)) = cx
     {
         use taffy::util::ResolveOrZero;
-        let resolve = |_: *const (), _: f32| 0.0;
+        let resolve = |_: taffy::CalcHandle, _: f32| 0.0;
         let padding = style
             .padding
             .resolve_or_zero(input.parent_size.width, resolve);
@@ -11172,6 +11283,83 @@ fn measure_text<M: TextEngine>(
 /// Whether `laid`, the layout of `cx`'s text, stands for a box of `size`:
 /// both widths break its lines the same ([`SameLines`]) and its lines start
 /// at the box's left, wherever its right is.
+/// The width `text-pretty` breaks a text's lines at in a box `width` wide:
+/// narrower when its last line would hold less than a quarter of it (a
+/// word or two left alone below a paragraph), as narrow as it takes for
+/// that line to hold a quarter of the width without adding a line. The
+/// platform's own line breaking decides where the lines break at it; a
+/// text that cannot do better keeps the box's width.
+fn pretty_width<M: TextEngine>(
+    engine: &M,
+    cx: &mut TextContext<M::Prepared>,
+    width: Points,
+) -> Points {
+    if let Some(&(w, out)) = cx.pretty.as_deref()
+        && w == width.0
+    {
+        return out;
+    }
+    let out = narrower_lines(engine, cx, width).unwrap_or(width);
+    if let Some(p) = &mut cx.pretty {
+        **p = (width.0, out);
+    }
+    out
+}
+
+/// How short a last line `text-pretty` leaves alone: a quarter of the box.
+const PRETTY_LAST_LINE: f32 = 0.25;
+
+fn narrower_lines<M: TextEngine>(
+    engine: &M,
+    cx: &mut TextContext<M::Prepared>,
+    width: Points,
+) -> Option<Points> {
+    let text = &cx.text;
+    if text.no_wrap || text.max_lines > 0 || width <= Points::ZERO || text.text.contains('\n') {
+        return None;
+    }
+    let prepared = cx
+        .prepared
+        .get_or_insert_with(|| engine.prepare_aligned(&cx.text, &cx.alignments));
+    let height = engine.measure(prepared, Some(width)).height;
+    // How short the last line is at `w`, `None` past a line more.
+    let short = |w: Points| -> Option<bool> {
+        let size = engine.measure(prepared, Some(w));
+        if size.height > height {
+            return None;
+        }
+        let lines = engine.lines(&engine.layout(prepared, Size { width: w, height }));
+        let last = lines.last()?;
+        Some(lines.len() > 1 && last.width < w * PRETTY_LAST_LINE)
+    };
+    if short(width) != Some(true) {
+        return None;
+    }
+    // Narrowing moves words down to the last line: find the widest width
+    // whose last line is no longer short, between the box and the
+    // narrowest width with as many lines.
+    let lines = engine
+        .lines(&engine.layout(prepared, Size { width, height }))
+        .len();
+    let (mut lo, mut hi) = (width * ((lines - 1) as f32 / lines as f32), width);
+    let mut found = None;
+    for _ in 0..8 {
+        let mid = (lo + hi) * 0.5;
+        match short(mid) {
+            Some(false) => {
+                found = Some(mid);
+                lo = mid;
+            }
+            Some(true) => hi = mid,
+            None => lo = mid,
+        }
+        if hi - lo < Points(1.0) {
+            break;
+        }
+    }
+    found
+}
+
 fn keeps_lines<P>(cx: &TextContext<P>, laid: &LaidText, size: Size<Points>) -> bool {
     let Some(same) = cx.same_lines else {
         return false;

@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use nsh_core::{Command, LayoutAnimation, MountItem, NodeId, ROOT_ID, ViewKind, canvas::Damage};
@@ -58,6 +59,10 @@ pub(crate) struct Mounter {
     /// The pictures of the batch's texts the engine thread painted
     /// ([`crate::text::prerender`]), until their items are applied.
     pub(crate) rasters: crate::text::Rasters,
+    /// Some of `stale` may be near enough to draw ahead of showing
+    /// ([`Mounter::draw_ahead`]): set when one is put off and when views
+    /// move, cleared once none is.
+    ahead: Cell<bool>,
 }
 
 /// The time a frame spends releasing deleted views ([`release_later`]).
@@ -82,6 +87,7 @@ impl Mounter {
             drawn: RefCell::default(),
             released: Rc::default(),
             rasters: crate::text::Rasters::default(),
+            ahead: Cell::new(false),
         }
     }
 
@@ -99,6 +105,7 @@ impl Mounter {
         self.views.insert(ROOT_ID, root);
         self.layout_animation = None;
         self.stale.borrow_mut().clear();
+        self.ahead.set(false);
     }
 
     /// `view`'s drawing changed in `damage` (on every frame of an animation
@@ -139,6 +146,7 @@ impl Mounter {
             crate::text::drop_raster(view);
             if view.set_stale(true) {
                 self.stale.borrow_mut().push(view.clone());
+                self.ahead.set(true);
             }
         }
     }
@@ -184,12 +192,71 @@ impl Mounter {
         }
     }
 
+    /// Views moved (a scroll, a batch): views put off may have come near.
+    pub(crate) fn moved(&self) {
+        if !self.stale.try_borrow().is_ok_and(|s| s.is_empty()) {
+            self.ahead.set(true);
+        }
+    }
+
+    /// Whether views put off may be near enough to draw ahead: the display
+    /// link runs for [`Mounter::draw_ahead`].
+    pub(crate) fn wants_ahead(&self) -> bool {
+        self.ahead.get()
+    }
+
+    /// Draws the static content put off out of sight that is within a
+    /// viewport of showing ([`NshView::near`], [`NshView::draws_static`]),
+    /// until `budget` is spent. Drawn on first show instead, a list row's
+    /// texts and canvases all landed in the frame a scroll brought it in
+    /// (tens of milliseconds for a long reply or a diagram); drawn here,
+    /// they are spread over the frames before it, when the rows mounted
+    /// out of sight are still waiting. What is left waits for the next
+    /// frame.
+    pub(crate) fn draw_ahead(&self, budget: Duration) {
+        if !self.ahead.get() {
+            return;
+        }
+        let start = Instant::now();
+        let Ok(stale) = self.stale.try_borrow() else {
+            return;
+        };
+        let candidates: Vec<NshView> = stale
+            .iter()
+            .filter(|v| self.alive(v) && v.draws_static())
+            .cloned()
+            .collect();
+        drop(stale);
+        let mut drawn = Vec::new();
+        let mut done = true;
+        for view in candidates {
+            if start.elapsed() >= budget {
+                done = false;
+                break;
+            }
+            if view.near() {
+                view.set_stale(false);
+                view.draw_now();
+                drawn.push(view);
+            }
+        }
+        if !drawn.is_empty() {
+            self.stale.borrow_mut().retain(|v| !drawn.contains(v));
+        }
+        if done {
+            self.ahead.set(false);
+        }
+    }
+
     /// Takes views the surface put off while a batch held the mounter
     /// ([`crate::surface::Surface::draw_when_shown`]); whether it could.
     pub(crate) fn adopt_stale(&self, views: &mut Vec<NshView>) -> bool {
         let Ok(mut stale) = self.stale.try_borrow_mut() else {
             return false;
         };
+        if !views.is_empty() {
+            self.ahead.set(true);
+        }
         stale.append(views);
         true
     }
@@ -289,6 +356,46 @@ impl Mounter {
         self.views.get(&view.state().id) == Some(view)
     }
 
+    /// Whether a waiting tree ([`crate::pace`]) shows, and whether it is
+    /// near showing (within its nearest scroll view's size of what shows):
+    /// its root where it went in, else the frame it goes in at.
+    pub(crate) fn tree_shows(&self, tree: &crate::pace::Tree) -> (bool, bool) {
+        let root = self.views.get(&tree.root).filter(|r| r.has_parent());
+        let (parent, rect) = match root {
+            Some(root) => {
+                let Some(parent) = root.parent_view() else {
+                    return (false, false);
+                };
+                (parent, crate::sight::placed(root.ns().frame()))
+            }
+            None => {
+                let Some(parent) = self.views.get(&tree.parent) else {
+                    return (false, false);
+                };
+                let (mut x, y) = (tree.frame.origin.x.0, tree.frame.origin.y.0);
+                let (w, h) = (tree.frame.size.width.0, tree.frame.size.height.0);
+                // Placed as `NshView::place` will: mirrored in a mirrored list.
+                let state = parent.state();
+                if state.scroll.as_ref().is_some_and(|s| s.mirrored) {
+                    x = state.frame.size.width.0 - x - w;
+                }
+                drop(state);
+                (parent.clone(), (x, y, x + w, y + h))
+            }
+        };
+        let sight = Sights::default().content(&crate::view::Views, parent.clone());
+        let shows = crate::sight::admits(sight, rect);
+        let near = shows
+            || std::iter::successors(Some(parent), NshView::parent_view)
+                .find(|p| p.state().scroll.is_some())
+                .is_some_and(|scroll| {
+                    let size = scroll.ns().frame().size;
+                    let margin = (size.width as f32, size.height as f32);
+                    crate::sight::admits(crate::sight::grown(sight, margin), rect)
+                });
+        (shows, near)
+    }
+
     /// A batch is about to be applied: notes what it deletes, so a
     /// subtree leaves its window with its root alone.
     pub(crate) fn begin_batch(&mut self, items: &[MountItem]) {
@@ -308,6 +415,7 @@ impl Mounter {
         self.rasters = crate::text::Rasters::default();
         self.draw_shown();
         self.deleting.clear();
+        self.moved();
         self.layout_animation = None;
         crate::navigation::end_batch(surface);
         crate::input::release_hidden_focus(surface);
@@ -730,9 +838,11 @@ impl Mounter {
                 }
                 _ => crate::text_input::blur_all(surface),
             },
-            Command::SetSelection { start, end } => {
+            // Carried out from the `SetSelectionAt` the core sends after it.
+            Command::SetSelection { .. } => {}
+            Command::SetSelectionAt { start, end, count } => {
                 if let Some(view) = view {
-                    crate::text_input::set_selection(view, *start, *end);
+                    crate::text_input::set_selection(view, *start, *end, *count);
                 }
             }
             // Not carried out on this platform yet: the app's paste is lost,

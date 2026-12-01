@@ -57,9 +57,12 @@ enum Part {
     WakeCount,
     HorizontalSizeClass,
     VerticalSizeClass,
+    DeviceAuth,
+    GlobalMenu,
+    Tray,
 }
 
-const PARTS: usize = 20;
+const PARTS: usize = 23;
 
 /// The environment's part of a context's state.
 pub(crate) struct Env {
@@ -199,6 +202,12 @@ pub(crate) fn init(cx: *mut JsContext) {
         } else if i == Part::PerfStats as usize {
             // No stats until the monitor measured a second.
             qjs::JS_NULL
+        } else if i == Part::GlobalMenu as usize || i == Part::Tray as usize {
+            // Booleans from the start: false until the platform reports.
+            boolean(false)
+        } else if i == Part::DeviceAuth as usize {
+            // No device authentication until the platform reports otherwise.
+            string(cx, "none")
         } else {
             UNDEFINED
         };
@@ -511,6 +520,9 @@ pub(crate) fn set_environment(cx: *mut JsContext, next: &Environment) -> Result<
             string(cx, next.vertical_size_class().name()),
         ));
     }
+    if changed(&|p| p.device_auth == next.device_auth) {
+        writes.push((Part::DeviceAuth, string(cx, next.device_auth.as_str())));
+    }
     if changed(&|p| p.safe_area == next.safe_area) {
         writes.push((Part::SafeArea, object(cx, &insets(&next.safe_area))));
     }
@@ -599,6 +611,17 @@ pub(crate) fn set_environment(cx: *mut JsContext, next: &Environment) -> Result<
     }
     if changed(&|p| p.shaders == next.shaders) {
         writes.push((Part::Shaders, boolean(next.shaders)));
+    }
+    // Only Linux has a global menu bar the menu moves to (KDE Plasma's);
+    // macOS's is the platform's own.
+    let global_menu = |e: &Environment| e.global_menu && e.os == Os::Linux;
+    if changed(&|p| global_menu(p) == global_menu(next)) {
+        writes.push((Part::GlobalMenu, boolean(global_menu(next))));
+    }
+    // Only the desktops have a tray.
+    let tray = |e: &Environment| e.tray && e.os.is_desktop();
+    if changed(&|p| tray(p) == tray(next)) {
+        writes.push((Part::Tray, boolean(tray(next))));
     }
     if changed(&|p| p.window_state == next.window_state) {
         writes.push((
@@ -704,6 +727,18 @@ pub(crate) fn title_bar(cx: *mut JsContext) -> JsValue {
 /// The displays the platform reported last.
 pub(crate) fn display_list(cx: *mut JsContext) -> Vec<Display> {
     env(cx).displays.borrow().clone()
+}
+
+/// `Menu.inGlobalMenu` (owned): whether the application menu is in the
+/// desktop's global menu bar ([`Environment::global_menu`]), reactive.
+pub(crate) fn global_menu(cx: *mut JsContext) -> JsValue {
+    accessor(cx, Part::GlobalMenu)
+}
+
+/// `Tray.available` (owned): whether the system shows the app's tray icon
+/// ([`Environment::tray`]; false off the desktops), reactive.
+pub(crate) fn tray(cx: *mut JsContext) -> JsValue {
+    accessor(cx, Part::Tray)
 }
 
 /// The main window's state accessor (owned): `WindowRef.state()` of the
@@ -950,6 +985,16 @@ unsafe extern "C" fn platform_select(
 
 /// The exports of `nsh/device`.
 pub(crate) const DEVICE_EXPORTS: &[Item] = &[
+    (
+        "deviceAuthAvailable",
+        Export::Value(|cx| accessor(cx, Part::DeviceAuth)),
+        Ts::value(
+            "What the device can unlock with now (reactive, sync and cheap):
+`\"none\"`, `\"biometric\"` or `\"deviceCredentialOnly\"`. Linux,
+the web, terminals, macOS, iOS and Windows report `\"none\"` for now. Read it on the engine (UI) thread.",
+            "Accessor<\"none\" | \"biometric\" | \"deviceCredentialOnly\">",
+        ),
+    ),
     (
         "horizontalSizeClass",
         Export::Value(|cx| accessor(cx, Part::HorizontalSizeClass)),

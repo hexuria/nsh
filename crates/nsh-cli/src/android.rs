@@ -189,6 +189,45 @@ fn newest(dir: &Path) -> Option<PathBuf> {
     versions.pop()
 }
 
+/// Resource name (`@xml/…`) of the data extraction rules of an app that
+/// turned backup off.
+const NO_BACKUP_RULES: &str = "nsh_no_backup";
+
+/// Every place Android's backup rules can name: the app's private storage
+/// by kind, its external storage, and the same in device-protected storage.
+const BACKUP_DOMAINS: [&str; 9] = [
+    "root",
+    "file",
+    "database",
+    "sharedpref",
+    "external",
+    "device_root",
+    "device_file",
+    "device_database",
+    "device_sharedpref",
+];
+
+/// The data extraction rules (Android 12 and later) of an app that turned
+/// backup off: nothing goes into a cloud backup, and nothing into a
+/// transfer to another device, which `android:allowBackup="false"` alone
+/// leaves on for an app that targets Android 12.
+fn no_backup_rules_xml() -> String {
+    let excludes: String = BACKUP_DOMAINS
+        .iter()
+        .map(|domain| format!("\n        <exclude domain=\"{domain}\" path=\".\" />"))
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>{excludes}
+    </cloud-backup>
+    <device-transfer>{excludes}
+    </device-transfer>
+</data-extraction-rules>
+"#
+    )
+}
+
 /// What goes into an APK.
 pub(crate) struct Apk<'a> {
     pub(crate) package: &'a str,
@@ -206,12 +245,19 @@ pub(crate) struct Apk<'a> {
     /// builds (the dev server's assets) and apps whose `nsh.json` sets
     /// `android.usesCleartextTraffic`.
     pub(crate) cleartext: bool,
+    /// Android may back the app's data up to the user's Google account and
+    /// copy it to a new device (nsh.json `android.allowBackup`): on, as
+    /// Android has it, unless the app says `false`.
+    pub(crate) backup: bool,
     /// The app may show notifications: `POST_NOTIFICATIONS` is declared.
     pub(crate) notifications: bool,
     /// Web pages may use the microphone and the camera
     /// (`webview.media`): `RECORD_AUDIO` and `CAMERA` are declared.
     pub(crate) microphone: bool,
     pub(crate) camera: bool,
+    /// The app may ask the user to unlock with biometrics:
+    /// `USE_BIOMETRIC` is declared.
+    pub(crate) biometric: bool,
     /// URL schemes that open the app (nsh.json `schemes`): one
     /// `VIEW` intent filter.
     pub(crate) schemes: &'a [String],
@@ -228,6 +274,9 @@ pub(crate) struct Apk<'a> {
     pub(crate) abis: &'a [String],
     /// Launcher icon (square PNG).
     pub(crate) icon: Option<&'a Path>,
+    /// The launcher icon in layers (nsh.json `android.adaptiveIcon`), which
+    /// Android 8 and later take over `icon`.
+    pub(crate) adaptive_icon: Option<&'a crate::package::AdaptiveIcon>,
     /// Files under `assets/` in the APK: (path in the APK, contents).
     pub(crate) assets: Vec<(String, Vec<u8>)>,
     /// Notification sounds, raw resources: (resource name, file).
@@ -282,24 +331,19 @@ pub(crate) fn build(sdk: &Sdk, apk: &Apk<'_>, format: Format, out: &Path) -> any
     }
     fs::create_dir_all(&work)?;
 
-    // Resources: only the launcher icon.
+    // Resources: the launcher icon.
     let mut flat = Vec::new();
-    if let Some(icon) = apk.icon {
-        // aapt2 parses the file's path itself: the components joined in one
-        // go (`join("res/mipmap-xxxhdpi")`) leave a mix of `/` and `\` on
-        // Windows, which it calls no valid file path. Joined by component
-        // the path comes out uniform.
-        let res = work.join("res").join("mipmap-xxxhdpi");
-        fs::create_dir_all(&res)?;
-        let icon_path = res.join("ic_launcher.png");
-        resize_png(icon, &icon_path, 192)?;
+    let icons = launcher_icon_resources(apk, &work.join("res"))?;
+    if !icons.is_empty() {
         let compiled = work.join("compiled");
         fs::create_dir_all(&compiled)?;
-        run(Command::new(sdk.tool("aapt2"))
-            .arg("compile")
-            .arg(&icon_path)
-            .arg("-o")
-            .arg(&compiled))?;
+        for icon in &icons {
+            run(Command::new(sdk.tool("aapt2"))
+                .arg("compile")
+                .arg(icon)
+                .arg("-o")
+                .arg(&compiled))?;
+        }
         for entry in fs::read_dir(&compiled)? {
             flat.push(entry?.path());
         }
@@ -321,6 +365,24 @@ pub(crate) fn build(sdk: &Sdk, apk: &Apk<'_>, format: Format, out: &Path) -> any
                 .arg("-o")
                 .arg(&compiled))?;
         }
+        for entry in fs::read_dir(&compiled)? {
+            flat.push(entry?.path());
+        }
+    }
+
+    // Backup turned off: the rules the manifest names.
+    if !apk.backup {
+        let xml = work.join("res").join("xml");
+        fs::create_dir_all(&xml)?;
+        let rules = xml.join(format!("{NO_BACKUP_RULES}.xml"));
+        fs::write(&rules, no_backup_rules_xml())?;
+        let compiled = work.join("compiled-xml");
+        fs::create_dir_all(&compiled)?;
+        run(Command::new(sdk.tool("aapt2"))
+            .arg("compile")
+            .arg(&rules)
+            .arg("-o")
+            .arg(&compiled))?;
         for entry in fs::read_dir(&compiled)? {
             flat.push(entry?.path());
         }
@@ -374,16 +436,115 @@ pub(crate) fn build(sdk: &Sdk, apk: &Apk<'_>, format: Format, out: &Path) -> any
     Ok(())
 }
 
-fn manifest_xml(apk: &Apk<'_>) -> String {
-    let icon = if apk.icon.is_some() {
-        r#" android:icon="@mipmap/ic_launcher""#
+/// The densities of the adaptive icon's layers: (qualifier, pixels per
+/// four dp).
+const ICON_DENSITIES: [(&str, u32); 5] = [
+    ("mdpi", 4),
+    ("hdpi", 6),
+    ("xhdpi", 8),
+    ("xxhdpi", 12),
+    ("xxxhdpi", 16),
+];
+
+/// Writes the launcher icon's resources under `res` and returns the files
+/// to compile. `icon` becomes `mipmap-xxxhdpi/ic_launcher.png` (192 px).
+/// An adaptive icon adds its layers, 108 dp at every density, its
+/// background colour, and `mipmap-anydpi-v26/ic_launcher.xml` and
+/// `ic_launcher_round.xml`, which Android 8 and later (every device NSH
+/// runs on) take over the bitmap.
+fn launcher_icon_resources(apk: &Apk<'_>, res: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    // aapt2 parses the file's path itself: the components joined in one go
+    // (`join("res/mipmap-xxxhdpi")`) leave a mix of `/` and `\` on Windows,
+    // which it calls no valid file path. Joined by component the path comes
+    // out uniform.
+    let mut files = Vec::new();
+    if let Some(icon) = apk.icon {
+        let dir = res.join("mipmap-xxxhdpi");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("ic_launcher.png");
+        resize_png(icon, &file, 192)?;
+        files.push(file);
+    }
+    let Some(adaptive) = apk.adaptive_icon else {
+        return Ok(files);
+    };
+    let mut layers = vec![("ic_launcher_foreground", adaptive.foreground.as_path())];
+    if let Some(monochrome) = &adaptive.monochrome {
+        layers.push(("ic_launcher_monochrome", monochrome));
+    }
+    for (density, per_four_dp) in ICON_DENSITIES {
+        let dir = res.join(format!("mipmap-{density}"));
+        fs::create_dir_all(&dir)?;
+        for (name, source) in &layers {
+            let file = dir.join(format!("{name}.png"));
+            resize_png(source, &file, 108 * per_four_dp / 4)?;
+            files.push(file);
+        }
+    }
+    let values = res.join("values");
+    fs::create_dir_all(&values)?;
+    let colors = values.join("nsh_launcher_icon.xml");
+    fs::write(
+        &colors,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">{}</color>\n</resources>\n",
+            adaptive.background
+        ),
+    )?;
+    files.push(colors);
+    let anydpi = res.join("mipmap-anydpi-v26");
+    fs::create_dir_all(&anydpi)?;
+    let xml = adaptive_icon_xml(adaptive.monochrome.is_some());
+    // The round icon is the same: the launcher masks it to a circle.
+    for name in ["ic_launcher", "ic_launcher_round"] {
+        let file = anydpi.join(format!("{name}.xml"));
+        fs::write(&file, &xml)?;
+        files.push(file);
+    }
+    Ok(files)
+}
+
+/// The adaptive icon's drawable. Android 12 and older skip the
+/// `monochrome` layer.
+fn adaptive_icon_xml(monochrome: bool) -> String {
+    let monochrome = if monochrome {
+        "\n    <monochrome android:drawable=\"@mipmap/ic_launcher_monochrome\" />"
     } else {
         ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />{monochrome}
+</adaptive-icon>
+"#
+    )
+}
+
+fn manifest_xml(apk: &Apk<'_>) -> String {
+    let icon = match (apk.icon, apk.adaptive_icon) {
+        (_, Some(_)) => {
+            r#" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round""#
+        }
+        (Some(_), None) => r#" android:icon="@mipmap/ic_launcher""#,
+        (None, None) => "",
     };
     let cleartext = if apk.cleartext {
         r#" android:usesCleartextTraffic="true""#
     } else {
         ""
+    };
+    // `allowBackup` is what Android 11 and earlier read (it turns both the
+    // cloud backup and the transfer off there), `fullBackupContent` says
+    // the same of the automatic backup's files, and the rules are Android
+    // 12's (`no_backup_rules_xml`).
+    let backup = if apk.backup {
+        String::new()
+    } else {
+        format!(
+            "\n        android:allowBackup=\"false\"\n        android:fullBackupContent=\"false\"\n        android:dataExtractionRules=\"@xml/{NO_BACKUP_RULES}\""
+        )
     };
     let rust = if apk.rust {
         "\n        <meta-data android:name=\"com.longbridge.nsh.RUST\" android:value=\"true\" />"
@@ -400,13 +561,20 @@ fn manifest_xml(apk: &Apk<'_>) -> String {
     } else {
         ""
     };
-    let media: String = [(apk.microphone, "RECORD_AUDIO"), (apk.camera, "CAMERA")]
-        .iter()
-        .filter(|(declared, _)| *declared)
-        .map(|(_, name)| {
-            format!("\n    <uses-permission android:name=\"android.permission.{name}\" />")
-        })
-        .collect();
+    let media: String = [
+        (apk.microphone, "RECORD_AUDIO"),
+        (apk.camera, "CAMERA"),
+        (apk.biometric, "USE_BIOMETRIC"),
+    ]
+    .iter()
+    .filter(|(declared, _)| *declared)
+    .map(|(_, name)| {
+        format!(
+            "
+    <uses-permission android:name=\"android.permission.{name}\" />"
+        )
+    })
+    .collect();
     // A link opens the running app (`onNewIntent`), not another activity in
     // the caller's task.
     let launch_mode = if apk.schemes.is_empty() {
@@ -438,7 +606,7 @@ fn manifest_xml(apk: &Apk<'_>) -> String {
             <data android:mimeType="text/plain" />
         </intent>
     </queries>
-    <application android:label="{label}"{icon}{cleartext}
+    <application android:label="{label}"{icon}{cleartext}{backup}
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="true"
         android:supportsRtl="true"
@@ -855,19 +1023,145 @@ mod tests {
             activity: "com.longbridge.nsh.AppActivity",
             dev: false,
             cleartext: false,
+            backup: true,
             notifications,
             microphone: false,
             camera: false,
+            biometric: false,
             schemes: &[],
             rust,
             dark: false,
             runtime: std::path::Path::new("."),
             abis: &[],
             icon: None,
+            adaptive_icon: None,
             assets: Vec::new(),
             sounds: Vec::new(),
             signing: super::Signing::Debug,
         }
+    }
+
+    #[test]
+    fn an_adaptive_icon_is_the_launcher_and_round_icon_in_layers() {
+        let dir = std::env::temp_dir().join(format!("nsh-android-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = |name: &str| {
+            let path = dir.join(name);
+            image::RgbaImage::new(500, 500).save(&path).unwrap();
+            path
+        };
+        let icon = png("icon.png");
+        let adaptive = crate::package::AdaptiveIcon {
+            foreground: png("fg.png"),
+            background: "#ffffff".to_owned(),
+            monochrome: None,
+        };
+        let names = |res: &std::path::Path, files: &[std::path::PathBuf]| -> Vec<String> {
+            files
+                .iter()
+                .map(|f| {
+                    f.strip_prefix(res)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect()
+        };
+        let side = |file: &std::path::Path| image::image_dimensions(file).unwrap();
+
+        // A plain icon: the bitmap alone, as before.
+        let res = dir.join("plain");
+        let plain = super::Apk {
+            icon: Some(&icon),
+            ..apk(false, false)
+        };
+        let files = super::launcher_icon_resources(&plain, &res).unwrap();
+        assert_eq!(names(&res, &files), ["mipmap-xxxhdpi/ic_launcher.png"]);
+        assert_eq!(side(&files[0]), (192, 192));
+        let manifest = super::manifest_xml(&plain);
+        assert!(
+            manifest.contains(r#"android:icon="@mipmap/ic_launcher""#),
+            "{manifest}"
+        );
+        assert!(!manifest.contains("roundIcon"), "{manifest}");
+        assert!(!super::manifest_xml(&apk(false, false)).contains("android:icon"));
+
+        // In layers: the foreground at 108 dp in every density, the
+        // background colour, and one drawable for the icon and the round icon.
+        let res = dir.join("adaptive");
+        let layered = super::Apk {
+            icon: Some(&icon),
+            adaptive_icon: Some(&adaptive),
+            ..apk(false, false)
+        };
+        let files = super::launcher_icon_resources(&layered, &res).unwrap();
+        assert_eq!(
+            names(&res, &files),
+            [
+                "mipmap-xxxhdpi/ic_launcher.png",
+                "mipmap-mdpi/ic_launcher_foreground.png",
+                "mipmap-hdpi/ic_launcher_foreground.png",
+                "mipmap-xhdpi/ic_launcher_foreground.png",
+                "mipmap-xxhdpi/ic_launcher_foreground.png",
+                "mipmap-xxxhdpi/ic_launcher_foreground.png",
+                "values/nsh_launcher_icon.xml",
+                "mipmap-anydpi-v26/ic_launcher.xml",
+                "mipmap-anydpi-v26/ic_launcher_round.xml",
+            ]
+        );
+        let sides: Vec<u32> = files[1..6].iter().map(|f| side(f).0).collect();
+        assert_eq!(sides, [108, 162, 216, 324, 432]);
+        let colors = std::fs::read_to_string(&files[6]).unwrap();
+        assert!(
+            colors.contains(r##"<color name="ic_launcher_background">#ffffff</color>"##),
+            "{colors}"
+        );
+        let drawable = std::fs::read_to_string(&files[7]).unwrap();
+        assert_eq!(drawable, std::fs::read_to_string(&files[8]).unwrap());
+        for layer in [
+            r#"<background android:drawable="@color/ic_launcher_background" />"#,
+            r#"<foreground android:drawable="@mipmap/ic_launcher_foreground" />"#,
+        ] {
+            assert!(drawable.contains(layer), "{drawable}");
+        }
+        assert!(!drawable.contains("monochrome"), "{drawable}");
+        let manifest = super::manifest_xml(&layered);
+        for attribute in [
+            r#"android:icon="@mipmap/ic_launcher""#,
+            r#"android:roundIcon="@mipmap/ic_launcher_round""#,
+        ] {
+            let at = manifest.find(attribute).expect(&manifest);
+            assert!(manifest.find("<application").unwrap() < at, "{manifest}");
+            assert!(at < manifest.find("<provider").unwrap(), "{manifest}");
+        }
+
+        // A themed icon's layer at every density too, named in the drawable;
+        // no `icon` is needed.
+        let res = dir.join("themed");
+        let themed_icon = crate::package::AdaptiveIcon {
+            monochrome: Some(png("mono.png")),
+            ..adaptive.clone()
+        };
+        let themed = super::Apk {
+            adaptive_icon: Some(&themed_icon),
+            ..apk(false, false)
+        };
+        let files = super::launcher_icon_resources(&themed, &res).unwrap();
+        let names = names(&res, &files);
+        for density in ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"] {
+            assert!(names.contains(&format!("mipmap-{density}/ic_launcher_monochrome.png")));
+        }
+        assert!(!names.contains(&"mipmap-xxxhdpi/ic_launcher.png".to_owned()));
+        let drawable =
+            std::fs::read_to_string(res.join("mipmap-anydpi-v26/ic_launcher.xml")).unwrap();
+        assert!(
+            drawable
+                .contains(r#"<monochrome android:drawable="@mipmap/ic_launcher_monochrome" />"#),
+            "{drawable}"
+        );
+        assert!(super::manifest_xml(&themed).contains("roundIcon"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -924,6 +1218,17 @@ mod tests {
     }
 
     #[test]
+    fn only_an_app_granted_biometrics_declares_their_permission() {
+        let permission = "android.permission.USE_BIOMETRIC";
+        assert!(!super::manifest_xml(&apk(false, false)).contains(permission));
+        let manifest = super::manifest_xml(&super::Apk {
+            biometric: true,
+            ..apk(false, false)
+        });
+        assert!(manifest.contains(permission), "{manifest}");
+    }
+
+    #[test]
     fn only_an_app_that_asks_allows_cleartext_traffic() {
         let attribute = r#"android:usesCleartextTraffic="true""#;
         assert!(!super::manifest_xml(&apk(false, false)).contains(attribute));
@@ -935,6 +1240,44 @@ mod tests {
         let activity = manifest.find("<activity").unwrap();
         let at = manifest.find(attribute).expect(&manifest);
         assert!(application < at && at < activity, "{manifest}");
+    }
+
+    #[test]
+    fn an_app_that_turns_backup_off_keeps_its_data_on_the_device() {
+        // Unless the app says so, the manifest leaves backup as Android
+        // has it.
+        let manifest = super::manifest_xml(&apk(false, false));
+        for attribute in ["allowBackup", "fullBackupContent", "dataExtractionRules"] {
+            assert!(!manifest.contains(attribute), "{manifest}");
+        }
+        let manifest = super::manifest_xml(&super::Apk {
+            backup: false,
+            ..apk(false, false)
+        });
+        let application = manifest.find("<application").unwrap();
+        let provider = manifest.find("<provider").unwrap();
+        for attribute in [
+            r#"android:allowBackup="false""#,
+            r#"android:fullBackupContent="false""#,
+            r#"android:dataExtractionRules="@xml/nsh_no_backup""#,
+        ] {
+            let at = manifest
+                .find(attribute)
+                .unwrap_or_else(|| panic!("{manifest}"));
+            assert!(application < at && at < provider, "{manifest}");
+        }
+        // The rules keep every kind of the app's storage out of both the
+        // cloud backup and the transfer to another device.
+        let rules = super::no_backup_rules_xml();
+        let (cloud, transfer) = rules.split_once("<device-transfer>").unwrap();
+        assert!(cloud.contains("<cloud-backup>"), "{rules}");
+        for section in [cloud, transfer] {
+            assert!(!section.contains("<include"), "{rules}");
+            for domain in super::BACKUP_DOMAINS {
+                let exclude = format!(r#"<exclude domain="{domain}" path="." />"#);
+                assert_eq!(section.matches(&exclude).count(), 1, "{rules}");
+            }
+        }
     }
 
     #[test]

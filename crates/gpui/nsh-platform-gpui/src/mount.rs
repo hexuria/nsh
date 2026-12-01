@@ -435,9 +435,11 @@ impl Mounter {
                 Some(view) if crate::key_focus::blur(surface, view) => {}
                 _ => crate::text_input::blur_all(surface),
             },
-            Command::SetSelection { start, end } => {
+            // Carried out from the `SetSelectionAt` the core sends after it.
+            Command::SetSelection { .. } => {}
+            Command::SetSelectionAt { start, end, count } => {
                 if let Some(view) = view {
-                    crate::text_input::set_selection(view, *start, *end);
+                    crate::text_input::set_selection(view, *start, *end, *count);
                 }
             }
             // Not carried out on this platform yet: the app's paste is lost,

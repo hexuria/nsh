@@ -2725,6 +2725,53 @@ fn scroll_reports_content_size() {
     )));
 }
 
+/// The bottom margin of a scroll view's last direct child adds scroll room:
+/// Taffy 0.16 counts a scroll container's direct children's trailing
+/// margins in its content size (its `scrollable_overflow`), as upstream's
+/// kit does. This pins that, so a later layout engine that drops the margin
+/// again is seen here, not first in an app whose last row stops short.
+#[test]
+fn a_last_direct_child_s_bottom_margin_adds_scroll_room() {
+    let mut c = core();
+    let mut ops = vec![
+        Op::Create {
+            id: 2,
+            tag: Tag::Scroll,
+        },
+        style_op(2, &[("height", StyleValue::Number(200.0))]),
+        Op::Insert {
+            parent: ROOT_ID,
+            child: 2,
+            before: None,
+        },
+    ];
+    for i in 0..3u32 {
+        ops.push(Op::Create {
+            id: 10 + i,
+            tag: Tag::View,
+        });
+        let mut style = vec![("height", StyleValue::Number(100.0))];
+        if i == 2 {
+            style.push(("marginBottom", StyleValue::Number(30.0)));
+        }
+        ops.push(style_op(10 + i, &style));
+        ops.push(Op::Insert {
+            parent: 2,
+            child: 10 + i,
+            before: None,
+        });
+    }
+    apply(&mut c, ops);
+    let batch = c.commit().unwrap();
+    let content = batch.items.iter().find_map(|i| match i {
+        MountItem::ScrollContent { id: 2, size } => Some(*size),
+        _ => None,
+    });
+    // Three 100pt rows and the last one's 30pt margin. Taffy 0.15 gave
+    // 320 × 300 here: it dropped the margin.
+    assert_eq!(content, Some(size_pt(320.0, 330.0)));
+}
+
 /// `scrollsToTop` reaches the scroll view's mounted behavior (iOS sets
 /// `UIScrollView.scrollsToTop` from it): on by default, off when the app
 /// says so, and on again.
@@ -15231,6 +15278,14 @@ mod components {
             [
                 (input, Command::Focus),
                 (input, Command::SetSelection { start: 3, end: 3 }),
+                (
+                    input,
+                    Command::SetSelectionAt {
+                        start: 3,
+                        end: 3,
+                        count: 1
+                    }
+                ),
                 (input, Command::InsertText("!".into()))
             ]
         );
@@ -16340,9 +16395,9 @@ mod components {
     /// spare cells included (which keep showing their last row).
     fn rows_shown_twice(c: &Core<FakeEngine>) -> Vec<String> {
         let mut shown = std::collections::HashMap::<&str, u32>::new();
-        for (_, node) in c.nodes.iter() {
-            if node.kind == Kind::RawText && !node.text.is_empty() {
-                *shown.entry(node.text.as_str()).or_default() += 1;
+        for text in texts_shown(c) {
+            if !text.is_empty() {
+                *shown.entry(text).or_default() += 1;
             }
         }
         let mut twice: Vec<String> = shown
@@ -16352,6 +16407,22 @@ mod components {
             .collect();
         twice.sort();
         twice
+    }
+
+    /// The raw texts in the tree: those with a node, and those a text block
+    /// shows without one (its only run).
+    fn texts_shown(c: &Core<FakeEngine>) -> Vec<&str> {
+        c.nodes
+            .iter()
+            .filter(|(_, n)| n.kind == Kind::RawText)
+            .map(|(_, n)| n.text.as_str())
+            .chain(
+                c.runs
+                    .values()
+                    .filter(|r| r.block != NO_KEY)
+                    .map(|r| r.text.as_str()),
+            )
+            .collect()
     }
 
     /// A row that goes leaves its cell spare, and the rows after it move up
@@ -16459,20 +16530,9 @@ mod components {
                 failures.push(format!("{name}: {made} views made"));
             }
             // Back at the start, the rows in the viewport show, once each.
-            let shown: Vec<String> = c
-                .nodes
-                .iter()
-                .filter(|(_, n)| n.kind == Kind::RawText)
-                .map(|(_, n)| n.text.clone())
-                .chain(
-                    c.runs
-                        .values()
-                        .filter(|r| r.block != NO_KEY)
-                        .map(|r| r.text.clone()),
-                )
-                .collect();
+            let shown = texts_shown(&c);
             for row in rows.iter().take(11) {
-                if !shown.contains(row) {
+                if !shown.contains(&row.as_str()) {
                     failures.push(format!("{name}: {row} does not show"));
                 }
             }
@@ -16666,11 +16726,9 @@ mod components {
                 let _ = c.commit();
             }
         }
-        let mut shown: Vec<String> = c
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.kind == Kind::RawText && !n.text.is_empty())
-            .map(|(_, n)| n.text.clone())
+        let mut shown: Vec<&str> = texts_shown(&c)
+            .into_iter()
+            .filter(|t| !t.is_empty())
             .collect();
         shown.sort();
         CHANGING_ROWS.set(100);
@@ -19363,6 +19421,9 @@ mod touch {
                 pressure: 0.5,
                 tilt_x: 0.0,
                 tilt_y: 0.0,
+                coalesced: Vec::new(),
+                eraser: false,
+                barrel: false,
             }],
         }))
     }
@@ -31324,6 +31385,9 @@ fn touch_down(path: Vec<NodeId>) -> EventPayload {
             pressure: 0.5,
             tilt_x: 0.0,
             tilt_y: 0.0,
+            coalesced: Vec::new(),
+            eraser: false,
+            barrel: false,
         }],
         modifiers: Default::default(),
         activated: None,
@@ -48527,6 +48591,70 @@ mod folded_runs {
             c.apply(run(5, "dup")),
             Err(ApplyError::DuplicateNode(5))
         ));
+    }
+
+    #[test]
+    fn folded_runs_count_for_the_node_quota() {
+        let mut c = core();
+        c.set_max_nodes(3);
+        // The root is one node: two runs folded reach the quota.
+        apply(&mut c, vec![run(2, "a"), run(3, "b")]);
+        assert!(matches!(
+            c.apply(run(4, "c")),
+            Err(ApplyError::TooManyNodes(3))
+        ));
+        // A node of another kind does not fit either.
+        assert!(matches!(
+            c.apply(Op::Create {
+                id: 4,
+                tag: Tag::View
+            }),
+            Err(ApplyError::TooManyNodes(3))
+        ));
+        // Releasing a run frees a place.
+        apply(&mut c, vec![Op::Release { id: 3 }]);
+        apply(
+            &mut c,
+            vec![Op::Create {
+                id: 4,
+                tag: Tag::View,
+            }],
+        );
+        assert!(matches!(
+            c.apply(run(5, "d")),
+            Err(ApplyError::TooManyNodes(3))
+        ));
+    }
+
+    #[test]
+    fn a_full_slab_keeps_a_blocks_folded_text() {
+        let mut c = core();
+        block(&mut c, 2);
+        apply(&mut c, vec![run(3, "hello"), insert(2, 3, None)]);
+        apply(
+            &mut c,
+            vec![Op::Create {
+                id: 4,
+                tag: Tag::View,
+            }],
+        );
+        c.commit();
+        // The quota tightened under them: materializing the run fails,
+        // the insert propagates it and the text stays where it was.
+        c.set_max_nodes(3);
+        assert!(matches!(
+            c.apply(insert(2, 4, None)),
+            Err(ApplyError::TooManyNodes(3))
+        ));
+        assert_eq!(c.text_content(2), "hello");
+        assert_eq!(c.folded.len(), 1);
+        assert_eq!(raw_nodes(&c), 0);
+        // Given room again, the same insert succeeds.
+        c.set_max_nodes(10);
+        apply(&mut c, vec![insert(2, 4, None)]);
+        assert_eq!(raw_nodes(&c), 1);
+        assert_eq!(c.text_content(2), "hello");
+        assert!(c.folded.is_empty());
     }
 
     #[test]
