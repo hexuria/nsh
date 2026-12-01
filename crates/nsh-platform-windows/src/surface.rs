@@ -88,7 +88,9 @@ pub struct DevSurfaceRef<'a> {
 #[cfg(feature = "dev")]
 #[derive(Debug, Clone)]
 pub struct DevEditMenuItem {
+    /// The fixed platform role (`None`: a custom row).
     pub role: Option<nsh_core::desktop::MenuRole>,
+    /// Whether the row can be chosen.
     pub enabled: bool,
 }
 
@@ -98,9 +100,13 @@ pub struct DevEditMenuItem {
 #[cfg(feature = "dev")]
 #[derive(Debug, Clone)]
 pub struct DevEditMenu {
+    /// The input the menu belongs to (`None`: selectable text).
     pub input: Option<NodeId>,
+    /// Whether an input menu opened over a selection rather than a caret.
     pub selection: bool,
+    /// Whether the input is a password/PIN field.
     pub secure: bool,
+    /// The menu's non-separator rows in order.
     pub items: Vec<DevEditMenuItem>,
 }
 
@@ -208,7 +214,7 @@ impl DevSurfaceRef<'_> {
 
     /// The input's selection or caret in ordered UTF-16 offsets.
     pub fn input_selection(&self, id: NodeId) -> Option<(u32, u32)> {
-        let view = self.surface.mounter.borrow().views.get(&id)?;
+        let view = self.surface.mounter.borrow().views.get(id)?;
         crate::text_input::selection_of(&view)
     }
 

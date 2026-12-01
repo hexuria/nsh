@@ -531,7 +531,7 @@ fn popup(surface: &Surface, menu: Popup) {
     crate::image::after(ICON_WAIT, move || post_popup(hwnd));
 }
 
-/// An item of a menu of the platform's own ([`popup_actions`]).
+/// An item of a menu of the platform's own ([`popup_edit_menu`]).
 pub(crate) enum LocalItem {
     /// A line between groups.
     Separator,
@@ -547,12 +547,6 @@ pub(crate) enum LocalItem {
         /// What choosing it does.
         action: Action,
     },
-}
-
-/// Shows a context menu of the platform's own (a text field's) at the
-/// pointer.
-pub(crate) fn popup_actions(surface: &Surface, items: Vec<LocalItem>) {
-    popup_actions_at(surface, items, None, false);
 }
 
 /// Shows a context menu of the platform's own at `at` (in the window's
