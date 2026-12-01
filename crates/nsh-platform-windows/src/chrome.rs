@@ -563,18 +563,18 @@ pub(crate) fn popup_edit_menu_at(
     end: bool,
     owner: EditMenuOwner,
 ) {
-    popup_actions_impl(surface, items, at, end, Some(owner));
+    popup_edit_menu_impl(surface, items, at, end, owner);
 }
 
-fn popup_actions_impl(
+fn popup_edit_menu_impl(
     surface: &Surface,
     items: Vec<LocalItem>,
     at: Option<(f32, f32)>,
     end: bool,
-    owner: Option<EditMenuOwner>,
+    owner: EditMenuOwner,
 ) {
     #[cfg(not(feature = "dev"))]
-    let _ = owner;
+    let _ = (owner.input, owner.selection, owner.secure);
     let mut actions = Vec::new();
     #[cfg(feature = "dev")]
     let mut edit_items = Vec::new();
@@ -589,13 +589,11 @@ fn popup_actions_impl(
                 action,
             } => {
                 #[cfg(feature = "dev")]
-                if owner.is_some() {
-                    edit_items.push(EditMenuItem {
-                        role,
-                        enabled,
-                        action: action.clone(),
-                    });
-                }
+                edit_items.push(EditMenuItem {
+                    role,
+                    enabled,
+                    action: action.clone(),
+                });
                 actions.push(action);
                 MenuItem::Action(MenuAction {
                     id: actions.len() as u32,
@@ -618,13 +616,13 @@ fn popup_actions_impl(
         })
         .collect();
     #[cfg(feature = "dev")]
-    let edit = owner.map(|owner| EditMenu {
+    let edit = EditMenu {
         input: owner.input,
         selection: owner.selection,
         secure: owner.secure,
         items: edit_items,
         pressing: false,
-    });
+    };
     popup(
         surface,
         Popup {
@@ -635,7 +633,7 @@ fn popup_actions_impl(
             area: None,
             awaited: false,
             #[cfg(feature = "dev")]
-            edit,
+            edit: Some(edit),
         },
     );
 }
