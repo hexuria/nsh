@@ -3347,7 +3347,11 @@ mod tests {
             let window = show(&surface);
             let input = view(&surface, 2);
             assert!(wait_until(|| input.is_mapped()));
-            simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
+            crate::xtest::Xtest::with(|x| {
+                x.focus(&window);
+                assert!(wait_until(|| window.is_active()));
+                simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
+            });
 
             let editor = editor_inside(input.upcast_ref()).expect("the input's editor");
             let focused = wait_until(|| {
