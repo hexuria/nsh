@@ -176,6 +176,13 @@ pub(crate) fn selection_of(view: &crate::view::NshView) -> Option<(u32, u32)> {
     input_of(view).map(|input| input.selection())
 }
 
+/// Whether `view` is a secure (password/PIN) input now (`None`: it is no
+/// input).
+#[cfg(feature = "dev")]
+pub(crate) fn secure_of(view: &crate::view::NshView) -> Option<bool> {
+    input_of(view).map(|input| input.config.borrow().secure)
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {

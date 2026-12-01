@@ -229,14 +229,25 @@ impl DevSurfaceRef<'_> {
         crate::system::clipboard_text_is(expected)
     }
 
+    fn input_secure_now(&self, id: NodeId) -> bool {
+        self.surface
+            .mounter
+            .borrow()
+            .views
+            .get(id)
+            .and_then(|view| crate::text_input::secure_of(&view))
+            .unwrap_or(false)
+    }
+
     /// The platform edit menu open now, without item titles or actions.
     pub fn edit_menu(&self) -> Option<DevEditMenu> {
         let menu = self.surface.chrome.edit_popup.borrow();
         let menu = menu.as_ref()?;
+        let secure = menu.secure || menu.input.is_some_and(|input| self.input_secure_now(input));
         Some(DevEditMenu {
             input: menu.input,
             selection: menu.selection,
-            secure: menu.secure,
+            secure,
             items: menu
                 .items
                 .iter()
@@ -264,6 +275,16 @@ impl DevSurfaceRef<'_> {
             };
             if !menu.items[index].enabled {
                 return Err("the text menu item is disabled".to_owned());
+            }
+            let secure =
+                menu.secure || menu.input.is_some_and(|input| self.input_secure_now(input));
+            if secure
+                && matches!(
+                    role,
+                    nsh_core::desktop::MenuRole::Cut | nsh_core::desktop::MenuRole::Copy
+                )
+            {
+                return Err("the text field is masked".to_owned());
             }
             menu.pressing = true;
             menu.items[index].action.clone()

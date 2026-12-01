@@ -2397,7 +2397,21 @@ pub(crate) fn clipboard_generation() -> Option<u64> {
 /// clipboard text itself is not returned to the caller.
 #[cfg(feature = "dev")]
 pub(crate) fn clipboard_text_is(expected: &str) -> bool {
-    clipboard_text().is_some_and(|text| text == expected)
+    clipboard_text().is_some_and(|text| clipboard_text_matches(&text, expected))
+}
+
+/// Whether two text clips are the same once Windows' line-ending forms are
+/// normalized to NSH's `\n`. RichEdit stores paragraph ends as `\r` and the
+/// clipboard commonly carries CRLF; neither difference changes the text the
+/// input owns, and the sequence number still proves no later write.
+#[cfg(feature = "dev")]
+fn clipboard_text_matches(actual: &str, expected: &str) -> bool {
+    normalize_clipboard_text(actual) == normalize_clipboard_text(expected)
+}
+
+#[cfg(feature = "dev")]
+fn normalize_clipboard_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// True when the clipboard has text.
@@ -2410,6 +2424,16 @@ pub(crate) fn clipboard_has_text() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn clipboard_comparison_normalizes_only_windows_line_endings() {
+        assert!(clipboard_text_matches("a\r\nb", "a\nb"));
+        assert!(clipboard_text_matches("a\rb", "a\nb"));
+        assert!(clipboard_text_matches("a\nb", "a\nb"));
+        assert!(!clipboard_text_matches("a\n\nb", "a\nb"));
+        assert!(!clipboard_text_matches("a b", "a\nb"));
+    }
 
     #[test]
     fn an_ending_session_puts_the_app_in_the_background() {

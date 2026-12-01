@@ -549,26 +549,13 @@ pub(crate) enum LocalItem {
     },
 }
 
-/// Shows a context menu of the platform's own at `at` (in the window's
-/// points), or at the pointer; with `end`, `at` is its top-end corner (it
-/// opens towards the left).
-pub(crate) fn popup_actions_at(
-    surface: &Surface,
-    items: Vec<LocalItem>,
-    at: Option<(f32, f32)>,
-    end: bool,
-) {
-    popup_actions_impl(surface, items, at, end, None);
-}
-
-/// [`popup_actions`], with the input/selectable-text owner of an edit
-/// menu for the development door.
+/// Shows an input/selectable-text edit menu at the pointer for the
+/// development door.
 pub(crate) fn popup_edit_menu(surface: &Surface, items: Vec<LocalItem>, owner: EditMenuOwner) {
     popup_edit_menu_at(surface, items, None, false, owner);
 }
 
-/// [`popup_actions_at`], with the input/selectable-text owner of an edit
-/// menu for the development door.
+/// [`popup_edit_menu`] at `at` rather than the pointer.
 pub(crate) fn popup_edit_menu_at(
     surface: &Surface,
     items: Vec<LocalItem>,
@@ -586,6 +573,7 @@ fn popup_actions_impl(
     end: bool,
     owner: Option<EditMenuOwner>,
 ) {
+    #[cfg(not(feature = "dev"))]
     let _ = owner;
     let mut actions = Vec::new();
     #[cfg(feature = "dev")]
