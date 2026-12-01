@@ -3314,8 +3314,10 @@ mod tests {
 
         run(move || {
             let surface = surface();
-            let mut config = nsh_core::InputConfig::default();
-            config.multiline = multiline;
+            let config = nsh_core::InputConfig {
+                multiline,
+                ..Default::default()
+            };
             apply(
                 &surface,
                 &[
