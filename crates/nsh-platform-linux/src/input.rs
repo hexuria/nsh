@@ -1267,10 +1267,13 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
         // text field's own click gesture, so its public menu action opens
         // the same menu when NSH's handlers did not take the click.
         Simulated::ContextMenu(x, y) => {
+            let root = event_root(surface);
             if !context_menu(surface, x, y, held)
-                && let Some(native) = pick(&event_root(surface), x, y).and_then(|hit| hit.native)
+                && let Some(hit) = pick(&root, x, y)
+                && hit.view.state().kind == ViewKind::Input
+                && let Some(native) = hit.native
             {
-                popup_text_menu(&native);
+                popup_text_menu(&native, &root, x, y);
             }
             mouse_up(surface, x, y, held, MouseButton::Right);
         }
@@ -1278,14 +1281,62 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
 }
 
 /// Opens the native context menu of a text field (`GtkText` or
-/// `GtkTextView`) through its public `menu.popup` action, the same action
-/// its Menu key and Shift+F10 shortcut activate.
+/// `GtkTextView`) through its public `menu.popup` action. GTK gives a
+/// simulated click no event for the field's own gesture, so the fallback
+/// reproduces that gesture's focus and moves the popup GTK opened to the
+/// click's point; `menu.popup` itself is the keyboard action and would
+/// otherwise anchor it to the caret or the whole field.
 #[cfg(feature = "dev")]
-fn popup_text_menu(widget: &gtk::Widget) -> bool {
-    if !widget.is::<gtk::Text>() && !widget.is::<gtk::TextView>() {
+fn popup_text_menu(widget: &gtk::Widget, root: &NshView, x: f32, y: f32) -> bool {
+    let Some(editor) = text_editor_at_or_above(widget) else {
+        return false;
+    };
+    focus_native(&editor);
+    if editor.activate_action("menu.popup", None).is_err() {
+        log::debug!("linux: a text field's menu.popup action did not activate");
         return false;
     }
-    widget.activate_action("menu.popup", None).is_ok()
+    if let Some(point) = root.compute_point(&editor, &graphene::Point::new(x, y))
+        && let Some(popover) = popover_menu_inside(&editor)
+    {
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(
+            point.x().round() as i32,
+            point.y().round() as i32,
+            1,
+            1,
+        )));
+    }
+    true
+}
+
+/// The text editor `widget` is or sits inside, if one is above it.
+#[cfg(feature = "dev")]
+fn text_editor_at_or_above(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut now = Some(widget.clone());
+    while let Some(widget) = now {
+        if widget.is::<gtk::Text>() || widget.is::<gtk::TextView>() {
+            return Some(widget);
+        }
+        now = widget.parent();
+    }
+    None
+}
+
+/// The visible text-menu popover inside an editor. GTK owns and parents
+/// it; the agent only adjusts where the already-open public popover points.
+#[cfg(feature = "dev")]
+fn popover_menu_inside(widget: &gtk::Widget) -> Option<gtk::PopoverMenu> {
+    let mut child = widget.first_child();
+    while let Some(now) = child {
+        if let Some(popover) = now.downcast_ref::<gtk::PopoverMenu>() {
+            return Some(popover.clone());
+        }
+        if let Some(found) = popover_menu_inside(&now) {
+            return Some(found);
+        }
+        child = now.next_sibling();
+    }
+    None
 }
 
 /// Focuses `widget` or the first focusable widget inside it. A text
@@ -3237,41 +3288,107 @@ mod tests {
         assert_eq!(notch(0.0), 1.0);
     }
 
-    /// A simulated secondary click cannot be handed to GTK as a real
-    /// button event, but opens the same menu as the Menu key through the
-    /// text widget's public action.
+    /// The deepest text editor inside `widget`, for the hosted-input tests.
+    #[cfg(feature = "dev")]
+    fn editor_inside(widget: &gtk::Widget) -> Option<gtk::Widget> {
+        if widget.is::<gtk::Text>() || widget.is::<gtk::TextView>() {
+            return Some(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(now) = child {
+            if let Some(editor) = editor_inside(&now) {
+                return Some(editor);
+            }
+            child = now.next_sibling();
+        }
+        None
+    }
+
+    /// Exercises a hosted input's simulated secondary-click menu. GTK
+    /// takes the tests' one thread, so the assertions stay inside `run`.
+    #[cfg(feature = "dev")]
+    fn hosted_input_menu(multiline: bool) {
+        use nsh_core::MountItem;
+
+        use crate::gtk_test::{apply, frame, run, show, surface, view, wait_until};
+
+        run(move || {
+            let surface = surface();
+            let mut config = nsh_core::InputConfig::default();
+            config.multiline = multiline;
+            apply(
+                &surface,
+                &[
+                    MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::Input,
+                    },
+                    MountItem::Insert {
+                        parent: ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                    MountItem::Frame {
+                        id: 2,
+                        frame: frame(0.0, 0.0, 100.0, 80.0),
+                    },
+                    MountItem::Input {
+                        id: 2,
+                        config: Box::new(config),
+                    },
+                ],
+            );
+            let window = show(&surface);
+            let input = view(&surface, 2);
+            assert!(wait_until(|| input.is_mapped()));
+            simulate(&surface, Simulated::ContextMenu(10.0, 10.0));
+
+            let editor = editor_inside(input.upcast_ref()).expect("the input's editor");
+            let focused =
+                wait_until(|| window.focus().is_some_and(|focus| focus == editor.clone()));
+            let mut shown = None;
+            let presented = wait_until(|| {
+                shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
+                shown.is_some()
+            });
+            window.destroy();
+            assert!(focused, "the click focused the text field");
+            assert!(presented, "the text menu popover is mapped");
+            let (pointing, rect) = shown.expect("the popover").pointing_to();
+            assert!(pointing, "the menu points at the click");
+            assert_eq!((rect.x(), rect.y()), (10, 10));
+        });
+    }
+
+    /// A simulated secondary click on a hosted single-line input opens its
+    /// GTK menu, focuses the field as GTK's click gesture would, and points
+    /// the menu at the click rather than the keyboard action's caret anchor.
     #[cfg(feature = "dev")]
     #[test]
-    fn popup_text_menu_uses_the_widget_action() {
-        crate::gtk_test::run(|| {
-            fn popover_inside(widget: &gtk::Widget) -> Option<gtk::PopoverMenu> {
-                let mut child = widget.first_child();
-                while let Some(now) = child {
-                    if let Some(popover) = now.downcast_ref::<gtk::PopoverMenu>() {
-                        return Some(popover.clone());
-                    }
-                    if let Some(found) = popover_inside(&now) {
-                        return Some(found);
-                    }
-                    child = now.next_sibling();
-                }
-                None
-            }
+    fn a_simulated_secondary_click_opens_a_text_input_menu() {
+        hosted_input_menu(false);
+    }
 
-            let text = gtk::Text::new();
-            let window = gtk::Window::new();
-            window.set_child(Some(&text));
-            window.present();
-            assert!(popup_text_menu(text.upcast_ref::<gtk::Widget>()));
-            let shown = crate::gtk_test::wait_until(|| {
-                popover_inside(text.upcast_ref::<gtk::Widget>())
-                    .is_some_and(|popover| popover.is_visible())
-            });
+    /// The multiline input's `GtkTextView`, inside its scroller, behaves the
+    /// same way.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_simulated_secondary_click_opens_a_multiline_input_menu() {
+        hosted_input_menu(true);
+    }
+
+    /// The fallback is only for GTK's text editors.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn popup_text_menu_refuses_a_non_text_widget() {
+        crate::gtk_test::run(|| {
+            let surface = crate::gtk_test::surface();
             assert!(!popup_text_menu(
-                gtk::Button::new().upcast_ref::<gtk::Widget>()
+                gtk::Button::new().upcast_ref::<gtk::Widget>(),
+                &surface.root,
+                0.0,
+                0.0,
             ));
-            window.destroy();
-            assert!(shown, "the text menu popup is visible");
         });
     }
 }

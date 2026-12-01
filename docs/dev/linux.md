@@ -223,7 +223,10 @@ implements `nsh_testing::agent::Native`, each call on the GTK main thread (`Main
   a hosted widget (a text field) focuses it, as a real click would. A secondary press goes through `context_menu`:
   where no `onContextMenu` or selectable-text menu takes it and the hit is a text field, the field's public
   `menu.popup` action opens its GTK menu (the action the Menu key and Shift+F10 activate), because GTK 4 cannot be
-  handed the made-up button event that would reach its own gesture;
+  handed the made-up button event that would reach its own gesture. The fallback focuses the field as GTK's click
+  gesture would and moves the popover GTK opened to the click's point: the public action itself is the keyboard
+  path and would otherwise anchor the menu to the caret or the whole field. It is limited to NSH input views;
+  a text editor inside a custom native component keeps its component's own behavior;
 - keys (typing, `keyboard.press`, `keyboard.down` / `up`, Return, Backspace, select all) take one of two paths:
   - **under X11** (Xvfb, Xorg, Xwayland: GDK's display is a `GdkX11Display` and the server has XTest), they are real
     key events (`xtest.rs`): the window gets the X input focus, and `XTestFakeKeyEvent` presses and releases the
