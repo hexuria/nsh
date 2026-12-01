@@ -3370,13 +3370,25 @@ mod tests {
             let window = show(&surface);
             let input = view(&surface, 2);
             assert!(wait_until(|| input.is_mapped()));
+            let editor = text_editor_inside(input.upcast_ref()).expect("the input's editor");
+            // Mapping precedes the first allocation on some CI timing: the
+            // click's root point is not the editor's until GTK has placed the
+            // hosted editor. Real agent input reaches an already laid-out
+            // surface, so wait for that state here.
+            assert!(wait_until(|| {
+                surface
+                    .root
+                    .compute_point(&editor, &graphene::Point::new(30.0, 40.0))
+                    .is_some_and(|point| {
+                        (point.x().round() as i32, point.y().round() as i32) == (10, 10)
+                    })
+            }));
             crate::xtest::Xtest::with(|x| {
                 x.focus(&window);
                 assert!(wait_until(|| window.is_active()));
                 simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
             });
 
-            let editor = text_editor_inside(input.upcast_ref()).expect("the input's editor");
             let mut shown = None;
             let presented = wait_until(|| {
                 shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
