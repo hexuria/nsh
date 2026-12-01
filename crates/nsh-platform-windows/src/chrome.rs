@@ -211,6 +211,10 @@ pub(crate) struct Chrome {
     /// The platform edit menu tracking now, with the actions its rows own.
     #[cfg(feature = "dev")]
     pub(crate) edit_popup: RefCell<Option<EditMenu>>,
+    /// The edit-menu row the development agent chose, carried out after
+    /// `TrackPopupMenuEx` unwinds as a real selection's action is.
+    #[cfg(feature = "dev")]
+    pub(crate) edit_choice: RefCell<Option<Action>>,
     #[cfg(feature = "dev")]
     test_choice: Cell<Option<(u32, Option<MenuRole>)>>,
     /// The app listens to quit requests
@@ -1983,6 +1987,9 @@ pub(crate) fn show_popup(surface: &Rc<Surface>) {
     {
         surface.chrome.tracked_popup.borrow_mut().take();
         surface.chrome.edit_popup.borrow_mut().take();
+        if let Some(action) = surface.chrome.edit_choice.borrow_mut().take() {
+            action(surface);
+        }
         if let Some((id, role)) = surface.chrome.test_choice.take() {
             choose(surface, id, role, area.as_ref());
         }

@@ -294,7 +294,11 @@ impl DevSurfaceRef<'_> {
             self.surface.chrome.edit_popup.borrow_mut().take();
             return Err("the text menu did not close".to_owned());
         }
-        action(self.surface);
+        // This invoke is itself dispatched inside the menu's modal loop:
+        // running the row now would act before `TrackPopupMenuEx` unwound,
+        // unlike a real selection. The tracking path carries it out after
+        // the unwind, before later settle probes answer the agent.
+        *self.surface.chrome.edit_choice.borrow_mut() = Some(action);
         Ok(())
     }
 
