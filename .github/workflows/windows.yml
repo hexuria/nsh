@@ -104,7 +104,11 @@ jobs:
           if (-not (Test-Path -LiteralPath 'C:\c')) {
             New-Item -ItemType Junction -Path 'C:\c' -Target $home | Out-Null
           }
-          'CARGO_HOME=C:\c' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          if ((Get-Item -LiteralPath 'C:\c').PSIsContainer) {
+            'CARGO_HOME=C:\c' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          } else {
+            Write-Warning 'C:\c exists and is not a directory; Cargo uses its default home.'
+          }
 
       # huacnlee/cargo, and the dependencies' builds: main's runs save
       # them, pull requests restore them.
