@@ -2384,13 +2384,15 @@ pub(crate) fn clipboard_files() -> Vec<String> {
     files
 }
 
-/// The clipboard's write sequence number (`None` when Windows does not
-/// answer). It changes on every clipboard write by any process.
+/// The clipboard's write sequence number. It changes on every clipboard
+/// write by any process. Zero is ambiguous in Win32 (the first sequence in a
+/// window station, or no clipboard access), but treating it as a generation
+/// fails closed: a reader without access never sees it move after a copy.
 #[cfg(feature = "dev")]
 pub(crate) fn clipboard_generation() -> Option<u64> {
-    // SAFETY: a plain query; zero is failure.
+    // SAFETY: a plain query.
     let generation = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
-    (generation != 0).then_some(u64::from(generation))
+    Some(u64::from(generation))
 }
 
 /// Whether the clipboard's Unicode text is `expected`, compared here. The
