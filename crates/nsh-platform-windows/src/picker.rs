@@ -107,8 +107,9 @@ fn open(owner: HWND, request: &PickRequest) -> windows::core::Result<Vec<PathBuf
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use windows::Win32::UI::Shell::FOS_DONTADDTORECENT;
+
+    use super::*;
 
     /// The image picker's real dialog keeps the recent-items flag after
     /// `SetOptions` (read back with `GetOptions`), for one image and for

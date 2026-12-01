@@ -13,6 +13,40 @@ the trigger that flips it (one of the children), and the look is the app's: a `C
 label of its own. With `reveal`, the content opens and closes with motion: its region's height springs from nothing to
 the content's own and back, and what follows the collapsible moves along.
 
+```tsx tabs
+import { mount, signal, Text, View } from "nsh";
+import { Collapsible } from "nsh/base";
+import { Window } from "nsh/desktop";
+
+function App() {
+  const open = signal(false);
+  return (
+    <Collapsible
+      open={open()}
+      reveal
+      class="gap-2"
+      content={<Text class="text-muted-foreground">Photos 120 GB · Apps 54 GB · System 38 GB</Text>}
+    >
+      <View
+        role="button"
+        accessibilityState={{ expanded: open() }}
+        onPress={() => open.set(!open())}
+        class="flex-row items-center justify-between active:opacity-70"
+      >
+        <Text class="font-medium">Storage</Text>
+        <Text class={`transition-transform ${open() ? "rotate-90" : ""}`}>›</Text>
+      </View>
+    </Collapsible>
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <App />
+  </Window>
+));
+```
+
 ```rust tabs
 use nsh_base::{collapsible, theme};
 use nsh_core::{AccessibilityState, prelude::*};
@@ -41,35 +75,6 @@ fn storage() -> impl IntoElement {
         )
         .content(text("Photos 120 GB · Apps 54 GB · System 38 GB").text_color(move || theme().muted_foreground))
 }
-```
-
-```tsx tabs
-import { mount, signal, Text, View } from "nsh";
-import { Collapsible } from "nsh/base";
-
-function App() {
-  const open = signal(false);
-  return (
-    <Collapsible
-      open={open()}
-      reveal
-      class="gap-2"
-      content={<Text class="text-muted-foreground">Photos 120 GB · Apps 54 GB · System 38 GB</Text>}
-    >
-      <View
-        role="button"
-        accessibilityState={{ expanded: open() }}
-        onPress={() => open.set(!open())}
-        class="flex-row items-center justify-between active:opacity-70"
-      >
-        <Text class="font-medium">Storage</Text>
-        <Text class={`transition-transform ${open() ? "rotate-90" : ""}`}>›</Text>
-      </View>
-    </Collapsible>
-  );
-}
-
-mount(App);
 ```
 
 `Collapsible` comes from [`nsh/base`](../modules/nsh-base.md), the `nsh-base` crate in Rust. The value is the app's:

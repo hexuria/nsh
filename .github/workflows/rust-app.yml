@@ -22,7 +22,9 @@ on:
       - "crates/nsh-base/**"
       - "crates/nsh-package/**"
       - "crates/nsh-updater/**"
+      - "crates/nsh-extra/**"
       - "crates/nsh-platform-linux/**"
+      - "crates/nsh-platform-android/**"
       - "crates/nsh-platform-apple/**"
       - "crates/nsh-platform-ios/**"
       - "crates/nsh-platform-macos/**"
@@ -36,6 +38,7 @@ on:
       - "examples/post-editor/**"
       - "examples/tasks/**"
       - "examples/tasks-rs/**"
+      - "examples/extra/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
@@ -103,7 +106,7 @@ jobs:
         run: echo "RUST_MIN_STACK=268435456" >> "$GITHUB_ENV"
       - name: Install GTK 4 and GStreamer
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
       - name: Setup Rust
         if: runner.environment == 'github-hosted'
         uses: dtolnay/rust-toolchain@stable
@@ -127,7 +130,7 @@ jobs:
         with:
           cache: rust-app
       - name: Clippy
-        run: cargo clippy -p gallery-native --all-targets --locked -- -D warnings
+        run: cargo clippy -p gallery-native -p nsh-extra --all-targets --features nsh-extra/camera,nsh-extra/location,nsh-extra/photos,nsh-extra/push,nsh-extra/speech --locked -- -D warnings
       # Without the optional features: no naga, wgpu, syntect, RaTeX, ropey,
       # imara-diff; no `zlib` or `crypto` module.
       - name: Check macOS without optional features
@@ -137,9 +140,10 @@ jobs:
       # the web job). On macOS also nsh-platform-apple's (the code the macOS
       # and iOS backends share, empty elsewhere), which no other job runs:
       # in one command with the gallery, its dependencies are built with the
-      # gallery's features, so nothing is built twice.
+      # gallery's features, so nothing is built twice. nsh-extra's with
+      # every module on: off the phones, their APIs and backends.
       - name: Test the crate
-        run: cargo test -p gallery-native ${{ runner.os == 'macOS' && '-p nsh-platform-apple' || '' }} --locked
+        run: cargo test -p gallery-native -p nsh-extra --features nsh-extra/camera,nsh-extra/location,nsh-extra/photos,nsh-extra/push,nsh-extra/speech ${{ runner.os == 'macOS' && '-p nsh-platform-apple' || '' }} --locked
       - name: Check the native dependency graph
         run: |
           cargo tree -p gallery-native --locked -e normal > "$RUNNER_TEMP/rust-app-dependencies.txt"
@@ -171,7 +175,7 @@ jobs:
       # C code (zstd) clang and llvm-ar. The describe program links the gallery's crate,
       # whose native entry (`cargo run`) uses GTK 4 on Linux.
       - name: Install clang, LLVM, GTK 4, WebKitGTK and GStreamer
-        run: sudo apt-get update && sudo apt-get install -y clang llvm libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -181,6 +185,10 @@ jobs:
         uses: ./.github/actions/cargo
         with:
           cache: rust-app-web
+      # nsh-extra's web code (the browser's Web Speech API), which no other
+      # job compiles: the native jobs build it empty.
+      - name: Clippy nsh-extra for the web
+        run: cargo clippy -p nsh-extra --target wasm32-unknown-unknown --features nsh-extra/location,nsh-extra/speech --locked -- -D warnings
       - name: Build the command line
         run: cargo build -p nsh-cli --locked
       - name: Publish the Rust gallery for the web
@@ -226,7 +234,7 @@ jobs:
           done
       - name: Run the examples' tests
         run: |
-          for app in counter gallery post-editor rust-exports tasks tasks-rs; do
+          for app in counter extra gallery post-editor rust-exports tasks tasks-rs; do
             ./target/debug/nsh test "examples/$app"
           done
       # NSH's generated declarations type-check themselves: apps skip
@@ -240,7 +248,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           ./target/debug/nsh test examples/counter --target web
-          for file in device dock form gestures hover links navigation network photos resizable shortcuts storage timers; do
+          for file in device dock form gestures hidden-focus hover links navigation network photos resizable shortcuts storage timers; do
             ./target/debug/nsh test "examples/gallery/tests/$file.test.tsx" --target web
           done
           # This host drives a desktop mouse, not the file's held-finger case.

@@ -91,7 +91,7 @@ use nsh_engine::{
 };
 use windows::{
     Win32::{
-        Foundation::{LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, WPARAM},
         Globalization::{
             GetLocaleInfoEx, GetUserDefaultLocaleName, GetUserDefaultUILanguage,
             GetUserPreferredUILanguages, LCIDToLocaleName, LOCALE_IFIRSTDAYOFWEEK, LOCALE_IMEASURE,
@@ -137,7 +137,7 @@ use crate::{
     input::{Cursor, KeyEvent, PointerKind},
     render::{DrawCx, rect_f},
     surface::Surface,
-    view::{Hosted, ItemPointer},
+    view::{Hosted, ItemPointer, NshView},
 };
 
 /// Fades of overlays, in seconds.
@@ -242,6 +242,7 @@ pub(crate) fn watch_environment(surface: &Rc<Surface>) {
 /// A system setting changed (`WM_SETTINGCHANGE`, `WM_THEMECHANGED`,
 /// `WM_SYSCOLORCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`).
 pub(crate) fn settings_changed(surface: &Rc<Surface>) {
+    crate::text::invalidate_rendering_params();
     refresh_accent();
     update(surface, settings());
     // The taskbar's colors may have changed: a template tray icon follows.
@@ -394,15 +395,26 @@ fn lifecycle(surface: &Surface, current: Lifecycle) -> Lifecycle {
     }
     // SAFETY: plain calls on a window handle.
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    // SAFETY: as above.
-    let shown = unsafe { IsWindowVisible(root).as_bool() && !IsIconic(root).as_bool() }
-        && !crate::presence::cloaked(root);
+    // The surface's root, or under window model v2 (whose host window
+    // never shows) one of the app's own windows ([`crate::app_window`]).
+    let shown = window_shown(root)
+        || crate::app_window::hwnds(surface)
+            .into_iter()
+            .any(window_shown);
     // A test's app runs as it does on screen whatever the screen shows (a
     // locked or remote session), so its tests see what they see unlocked.
     let seen = surface.testing() || crate::presence::screen_seen();
     lifecycle_of(shown, seen, crate::session::ending(), || {
         ACTIVE.with(Cell::get).unwrap_or_else(foreground_is_ours)
     })
+}
+
+/// Whether `window` is on screen: visible, not minimized, and not cloaked
+/// by the shell (on another virtual desktop).
+fn window_shown(window: HWND) -> bool {
+    // SAFETY: plain calls on a window handle.
+    (unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() })
+        && !crate::presence::cloaked(window)
 }
 
 /// The app's state with its window `shown` (not minimized, hidden or on
@@ -721,15 +733,61 @@ pub(crate) fn open_url(url: &str) -> bool {
     instance.0 as isize > 32
 }
 
+/// `Linking.openURL`: opens `url` on a thread of its own (a
+/// single-threaded COM apartment, as `ShellExecuteW` asks) and answers
+/// request `id` as a root `OpenUrl` event, as the file requests do
+/// ([`crate::file_requests`]). `ShellExecuteW` runs the shell's handlers,
+/// which pump the calling thread's messages: on the UI thread it ran in the
+/// middle of a batch, and a wake-up dispatched there applied the engine's
+/// next batch inside this one.
+fn open_url_later(surface: &Rc<Surface>, id: u32, url: &str) {
+    let mut control = None;
+    surface.control(|c| control = Some(c.clone()));
+    let url = url.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("nsh-open-url".into())
+        .spawn(move || {
+            let opened = crate::file_requests::with_com(|| open_url(&url)).unwrap_or_else(|e| {
+                log::debug!("windows: no COM for opening a URL: {e}");
+                open_url(&url)
+            });
+            if let Some(control) = control {
+                control.dispatch_event(ROOT_ID, EventKind::OpenUrl, open_url_answer(id, opened));
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("cannot open a URL: {e}");
+        surface.event(ROOT_ID, EventKind::OpenUrl, open_url_answer(id, false));
+    }
+}
+
+/// The answer to `Linking.openURL` request `id`.
+fn open_url_answer(id: u32, opened: bool) -> EventPayload {
+    EventPayload::Map(vec![
+        ("id", PayloadValue::Number(id as f64)),
+        ("opened", PayloadValue::Bool(opened)),
+    ])
+}
+
+/// Reports a clipboard write's result (`clipboard_write_result`).
+fn clipboard_written(surface: &Rc<Surface>, written: bool) {
+    surface.event(
+        ROOT_ID,
+        EventKind::ClipboardWrite,
+        EventPayload::Map(vec![("written", PayloadValue::Bool(written))]),
+    );
+}
+
 /// A command not addressed to a kind of view.
 pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
     match command {
-        Command::Dialog(dialog) => show_dialog(surface, dialog),
         Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
         Command::SetClipboard(text) => {
-            if !set_clipboard_text(text) {
+            let written = set_clipboard_text(text);
+            if !written {
                 log::debug!("windows: cannot set the clipboard");
             }
+            clipboard_written(surface, written);
         }
         Command::ReadClipboard { id, has_only } => {
             let has = clipboard_has_text();
@@ -758,9 +816,11 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
                 .iter()
                 .map(|(kind, bytes)| (*kind, bytes.as_slice()))
                 .collect();
-            if !set_clipboard_formats(&formats) {
+            let written = set_clipboard_formats(&formats);
+            if !written {
                 log::debug!("windows: cannot set the clipboard");
             }
+            clipboard_written(surface, written);
         }
         Command::SetClipboardImage(uri) => match clipboard::decode_data_uri(uri) {
             Some(("image/png", bytes)) => {
@@ -807,17 +867,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
             *scale,
             *format,
         ),
-        Command::OpenUrl { id, url } => {
-            let opened = open_url(url);
-            surface.event(
-                ROOT_ID,
-                EventKind::OpenUrl,
-                EventPayload::Map(vec![
-                    ("id", PayloadValue::Number(*id as f64)),
-                    ("opened", PayloadValue::Bool(opened)),
-                ]),
-            );
-        }
+        Command::OpenUrl { id, url } => open_url_later(surface, *id, url),
         Command::Back => crate::navigation::default_back(surface),
         Command::ExitApp => {
             // Closing destroys the window, whose handler stops the surface:
@@ -984,16 +1034,63 @@ pub(crate) fn clear(surface: &Surface) {
         removed
     });
     for overlay in removed {
-        surface.root.remove_native(&overlay.kind.item());
+        if let Some(root) = overlay_root(surface, &overlay.kind) {
+            root.remove_native(&overlay.kind.item());
+        }
     }
 }
 
-/// Hosts the overlay where it goes in a `width` × `height` surface.
+/// The root view overlay `kind` is hosted in: the window that presented
+/// it, else the main window's (the app root).
+fn overlay_root(surface: &Surface, kind: &OverlayKind) -> Option<NshView> {
+    match kind {
+        OverlayKind::Dialog(d) if d.window != ROOT_ID => {
+            crate::app_window::root_view(surface, d.window)
+        }
+        _ => Some(surface.root.clone()),
+    }
+}
+
+/// Hosts the overlay where it goes in a `width` × `height` surface; one a
+/// window presented fills that window.
 fn place(surface: &Surface, kind: &OverlayKind, width: f32, height: f32) {
+    // Its window is gone: nothing to place it over.
+    let Some(root) = overlay_root(surface, kind) else {
+        return;
+    };
+    let (width, height) = match kind {
+        OverlayKind::Dialog(d) if d.window != ROOT_ID => {
+            let size = root.state().frame.size;
+            (size.width.0, size.height.0)
+        }
+        _ => (width, height),
+    };
     let r = match kind {
         OverlayKind::Dialog(_) => rect(0.0, 0.0, width, height),
     };
-    surface.root.set_native(&kind.item(), r);
+    root.set_native(&kind.item(), r);
+}
+
+/// The window `id` is `width` × `height` points now: the dialogs it
+/// presented follow.
+pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height: f32) {
+    let ours: Vec<Rc<DialogItem>> = OVERLAYS.with(|o| {
+        o.borrow()
+            .iter()
+            .filter_map(|o| match &o.kind {
+                OverlayKind::Dialog(d) if o.key == surface.key() && d.window == id => {
+                    Some(d.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for d in ours {
+        let kind = OverlayKind::Dialog(d);
+        if let Some(root) = overlay_root(surface, &kind) {
+            root.set_native(&kind.item(), rect(0.0, 0.0, width, height));
+        }
+    }
 }
 
 /// Hosts a new overlay over `surface`'s views and fades it in.
@@ -1016,6 +1113,26 @@ fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
     } else {
         kind.opacity().set(0.0);
         fade(surface, serial, 1.0, FADE_IN, false);
+    }
+}
+
+/// Window `id` is closing: the dialogs it showed are dismissed (`-1`), so
+/// nothing is left over another window or takes its keys.
+pub(crate) fn window_closing(surface: &Surface, id: NodeId) {
+    let ours: Vec<Rc<DialogItem>> = OVERLAYS.with(|overlays| {
+        overlays
+            .borrow()
+            .iter()
+            .filter_map(|overlay| match &overlay.kind {
+                OverlayKind::Dialog(d) if overlay.key == surface.key() && d.window == id => {
+                    Some(d.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for dialog in ours {
+        dialog.answer(-1);
     }
 }
 
@@ -1057,8 +1174,10 @@ fn drop_overlay(surface: &Surface, serial: u64) {
         let i = o.iter().position(|o| o.serial == serial)?;
         Some(o.remove(i))
     });
-    if let Some(overlay) = removed {
-        surface.root.remove_native(&overlay.kind.item());
+    if let Some(overlay) = removed
+        && let Some(root) = overlay_root(surface, &overlay.kind)
+    {
+        root.remove_native(&overlay.kind.item());
     }
 }
 
@@ -1078,7 +1197,9 @@ fn fade(surface: &Rc<Surface>, serial: u64, to: f32, secs: f64, remove: bool) {
         let t = ((now - t0) / secs).clamp(0.0, 1.0) as f32;
         let eased = 1.0 - (1.0 - t) * (1.0 - t);
         kind.opacity().set(from + (to - from) * eased);
-        surface.root.changed();
+        if let Some(root) = overlay_root(surface, &kind) {
+            root.changed();
+        }
         if t < 1.0 {
             // A newer fade took over (a dialog answered while fading in).
             return !matches!(&kind, OverlayKind::Dialog(d) if d.closing.get() && !remove);
@@ -1608,6 +1729,8 @@ struct DialogLayout {
 /// An alert or action sheet, hosted by the root over the whole surface
 /// (it takes every pointer event: the dialog is modal).
 struct DialogItem {
+    /// The window of the app's own showing it (`ROOT_ID`: the main one).
+    window: NodeId,
     key: u64,
     /// The UI thread of the surface: the answer is posted back to it.
     ui: crate::window::UiThread,
@@ -1806,7 +1929,7 @@ impl Hosted for DialogItem {
         }
         if let (Some(footer), Some(card)) = (g.footer, g.cards.first()) {
             // The footer's band, its bottom corners the card's.
-            cx.push_clip_rounded(*card, [RADIUS; 4]);
+            cx.push_clip_rounded_shapes(*card, [RADIUS; 4]);
             // SAFETY: a COM call between BeginDraw and EndDraw.
             unsafe {
                 cx.dc.FillRectangle(
@@ -1981,7 +2104,7 @@ impl Hosted for DialogItem {
 /// the bottom (an action sheet) over a dimmed backdrop. Answers the
 /// button's index; -1 when dismissed (a click outside or Escape, when
 /// cancelable); Escape presses the cancel button when there is one.
-fn show_dialog(surface: &Rc<Surface>, dialog: &Dialog) {
+pub(crate) fn show_dialog(surface: &Rc<Surface>, window: NodeId, dialog: &Dialog) {
     // `AlertDialog` always brings the app's actions (it rejects none): no
     // label of NSH's own.
     let buttons = &dialog.buttons[..];
@@ -2033,6 +2156,7 @@ fn show_dialog(surface: &Rc<Surface>, dialog: &Dialog) {
     let default = default_button(&styles, sheet);
     let serial = next_serial();
     let item = Rc::new(DialogItem {
+        window,
         key: surface.key(),
         ui: surface.ui_thread(),
         serial,
@@ -2100,10 +2224,14 @@ pub(crate) fn dialog_point(
 /// Whether a dialog shows over the app: it owns the keyboard, so a view
 /// under it hears no key releases either.
 pub(crate) fn dialog_shown(surface: &Surface) -> bool {
+    // The dialog is modal over the window that showed it, not the app:
+    // another window's keyboard is its own.
+    let window = surface.input_root().id();
     OVERLAYS.with(|overlays| {
         overlays.borrow().iter().any(|overlay| {
             overlay.key == surface.key()
-                && matches!(&overlay.kind, OverlayKind::Dialog(d) if !d.closing.get())
+                && matches!(&overlay.kind, OverlayKind::Dialog(d)
+                    if d.window == window && !d.closing.get())
         })
     })
 }
@@ -2113,9 +2241,16 @@ pub(crate) fn dialog_shown(surface: &Surface) -> bool {
 /// first), Escape cancels, Tab and the arrows move between the buttons.
 /// True when handled.
 pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+    // The key belongs to the window that received it: a dialog in another
+    // window does not hear it.
+    let window = surface.input_root().id();
     let top = OVERLAYS.with(|o| {
         o.borrow().iter().rev().find_map(|o| match &o.kind {
-            OverlayKind::Dialog(d) if o.key == surface.key() && !d.closing.get() => Some(d.clone()),
+            OverlayKind::Dialog(d)
+                if o.key == surface.key() && d.window == window && !d.closing.get() =>
+            {
+                Some(d.clone())
+            }
             _ => None,
         })
     });

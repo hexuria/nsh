@@ -119,7 +119,16 @@ impl Headless {
     fn send_key(&mut self, keys: &str) -> Result<bool, String> {
         self.input_with(nsh_core::platform::InputModality::Keyboard);
         let stroke = Keystroke::parse(keys, self.environment.os).map_err(|e| e.to_string())?;
-        let editing = self.screen.focused().is_some();
+        // A text input the newest modal over its window covers (the app
+        // left the focus under a dialog where the platform does not move it
+        // into the modal) edits nothing: the modal's window has the keys,
+        // as on Android, whose dialog is a window of its own, so Escape
+        // reaches the dialog instead of the input under it.
+        let input = self
+            .screen
+            .focused()
+            .filter(|&view| self.screen.in_focus_scope(view));
+        let editing = input.is_some();
         // The control with the keyboard focus, which Return and Space press
         // (a stop that takes no presses, a `focusable` chart, hears its keys
         // through the keymap only). Only one in the newest modal over its
@@ -150,7 +159,8 @@ impl Headless {
         focus.control = control.is_some();
         focus.covered = self
             .screen
-            .key_focus()
+            .focused()
+            .or(self.screen.key_focus())
             .is_some_and(|view| !self.screen.in_focus_scope(view));
         let found = match self.screen.keymap() {
             Some(keymap) => keymap.find_with(window, stroke, focus, false),
@@ -175,7 +185,7 @@ impl Headless {
         // focused when the source reports them; the simulator moves the
         // focus between them as a Tab or a dialog can.
         let mut raw = false;
-        let captured = if !editing
+        let captured = if self.screen.focused().is_none()
             && self.delivers_raw_input()
             && let Some(view) = self.screen.key_focus()
             && self.screen.accepts_key_focus(view)
@@ -272,7 +282,7 @@ impl Headless {
                     self.tab(m.shift);
                     break 'defaults;
                 }
-                if let Some(input) = self.screen.focused() {
+                if let Some(input) = input {
                     let multiline = self.screen.input(input).is_some_and(|i| i.config.multiline);
                     match stroke.key {
                         keymap::Key::Enter
@@ -371,9 +381,14 @@ impl Headless {
     /// platforms keep it there.
     fn tab(&mut self, back: bool) {
         let current = self.screen.focused().or(self.screen.key_focus());
-        let window = current.map_or(ROOT_ID, |id| self.screen.window_of(id));
         let mut stops = self.screen.tab_stops();
-        if let Some(scope) = self.screen.focus_scope(window) {
+        // A modal that took the focus leaves none: Tab goes to its stops,
+        // the ones it keeps the keyboard to, still.
+        let scope = match current {
+            Some(id) => self.screen.focus_scope(self.screen.window_of(id)),
+            None => self.screen.newest_modal(),
+        };
+        if let Some(scope) = scope {
             stops.retain(|&id| self.screen.within(id, scope));
         }
         let at = current.and_then(|id| stops.iter().position(|s| *s == id));
@@ -535,6 +550,7 @@ impl Headless {
         }
         if let Some(new) = to {
             self.send(new, EventKind::Focus, EventPayload::None);
+            self.select_on_focus(new);
         }
     }
 
@@ -566,6 +582,7 @@ impl Headless {
                     self.send(key, EventKind::Blur, EventPayload::None);
                 }
                 self.send(new, EventKind::Focus, EventPayload::None);
+                self.select_on_focus(new);
             }
         }
         if !self.tabs_to_views() {
@@ -689,10 +706,13 @@ impl Headless {
                 })
                 .unwrap_or(text.len())
         };
-        let (lo, hi) = (
-            input.selection.0.min(input.selection.1),
-            input.selection.0.max(input.selection.1),
-        );
+        let selection = if std::mem::take(&mut input.selected_all) {
+            let end = input.text.encode_utf16().count() as u32;
+            (0, end)
+        } else {
+            input.selection
+        };
+        let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
         let (from, to, caret) = if lo != hi {
             (at(lo, &input.text), at(hi, &input.text), lo)
         } else {

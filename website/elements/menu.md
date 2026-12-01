@@ -1,6 +1,6 @@
 ---
 title: Menu
-description: "Menu and ContextMenu with MenuItem, MenuSeparator and Submenu: a popup with cascading submenus on desktops and iPads in a regular width, a sheet with submenus in place on phones, styled by the app; MenuButton for the system's own menu, and ContextMenu's items for the system's context menu on iOS."
+description: "Menu and ContextMenu with MenuItem, MenuSeparator and Submenu: a popup with cascading submenus on desktops and iPads in a regular width, a sheet with submenus in place on phones, styled by the app; MenuButton for the system's own menu, and ContextMenu's items for the system's context menu on iOS and Android."
 group: base
 demo: el-menu
 ---
@@ -19,13 +19,19 @@ A menu is a list of actions its trigger opens. One structure serves every device
 An iPad follows UIKit's horizontal size class, as the system's own menus do: resizing its window across it presents
 the menu the other way.
 
-Choosing an item, a press outside, Escape, the Android back button and VoiceOver's escape gesture close it. `ContextMenu` is the same menu opened
-by the secondary button (a right click) at the pointer, by a finger held on its trigger on touch screens, or below its
-trigger by the keyboard in the browser and on Linux, and by screen readers on macOS and Windows.
+Choosing an item, a press outside, Escape, the Android back button and VoiceOver's escape gesture close it.
+
+`ContextMenu` is the same menu with other ways to open it:
+
+- the secondary button (a right click), at the pointer;
+- a finger held on the trigger, on touch screens;
+- the keyboard, below the trigger, in the browser and on Linux;
+- screen readers on macOS and Windows.
 
 Return, Space or Down on the focused trigger opens the menu with the keyboard focus on its first enabled item, and Up
 with it on its last; the arrow keys then move between the items. A press opens it with no item focused; in a popup Down or Home then
-focuses the first enabled item and Up or End the last. Page Down moves to the last enabled item in view and Page Up to
+focuses the first enabled item and Up or End the last, even while a field outside the menu keeps editing (a search
+field beside the trigger); a field inside the menu keeps its own arrows. Page Down moves to the last enabled item in view and Page Up to
 the first, a view at a time, stopping at the ends (a `MenuList` the same, see [Long lists](#long-lists)). In a popup the pointer moving over an item gives
 it the keyboard focus, so the keys go on from the item under the pointer; style an item's `focus:` state as its
 `hover:` one. In a popup a letter or digit moves the focus to the next enabled item whose text (or
@@ -35,36 +41,6 @@ menu keeps them, and an item out of view scrolls into it.
 In a popup and in a terminal, Right, Return or Space on a `Submenu`'s item opens it with the keyboard focus on
 its first enabled item; Left on one of its items, or Escape, closes it and puts the focus back on its item. A submenu
 the pointer opened closes when the arrow keys move the focus to another item of its menu.
-
-```rust tabs
-use nsh_base::{menu, menu_item, menu_separator, submenu};
-use nsh_core::prelude::*;
-
-fn item(label: &'static str, on_select: impl Fn() + 'static) -> impl IntoElement {
-    menu_item()
-        .on_select(on_select)
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .child(text(label))
-}
-
-fn file_menu() -> impl IntoElement {
-    menu()
-        .offset(px(4.0))
-        .trigger(view().px_3().py_2().child(text("File")))
-        .child(item("New", || log::info!("new")))
-        .child(item("Open…", || log::info!("open")))
-        .child(menu_separator().h(px(1.0)).my_1().bg(rgb(0xe5e7eb)))
-        .child(
-            submenu()
-                .trigger(view().px_3().py_2().child(text("Share ›")))
-                .back(view().px_3().py_2().child(text("‹ Back")))
-                .child(item("Mail", || log::info!("mail")))
-                .child(item("Copy link", || log::info!("link"))),
-        )
-}
-```
 
 ```tsx tabs
 import { Text, View } from "nsh";
@@ -101,6 +77,41 @@ function FileMenu() {
 }
 ```
 
+```rust tabs
+use nsh_base::{menu, menu_item, menu_separator, submenu};
+use nsh_core::prelude::*;
+
+fn item(label: &'static str, on_select: impl Fn() + 'static) -> impl IntoElement {
+    menu_item()
+        .on_select(on_select)
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .child(text(label))
+}
+
+fn file_menu() -> impl IntoElement {
+    menu()
+        .offset(px(4.0))
+        .trigger(view().px_3().py_2().child(text("File")))
+        .child(item("New", || log::info!("new")))
+        .child(item("Open…", || log::info!("open")))
+        .child(menu_separator().h(px(1.0)).my_1().bg(rgb(0xe5e7eb)))
+        .child(
+            submenu()
+                .trigger(view().px_3().py_2().child(text("Share ›")))
+                .back(view().px_3().py_2().child(text("‹ Back")))
+                .child(item("Mail", || log::info!("mail")))
+                .child(item("Copy link", || log::info!("link"))),
+        )
+}
+```
+
+A group of items under one row (Share, Language, Appearance) is a `Submenu`, never a row that expands its items in
+place with a chevron turning down: no platform's menu does that, and those rows would lose the submenu's keys and
+role. A few choices that stay visible are a section instead: a title that is not an item and checkable items under
+it, unindented, between separators (see [Checkable items](#checkable-items)).
+
 All five come from [`nsh/base`](../modules/nsh-base.md). The items reach their menu on their own, so you arrange them
 freely: groups in views, labels, items that come and go with `If`. `popupClass` styles the popup or the sheet,
 whichever the menu is. A style that differs between them follows the same rule, read in a style getter or a binding
@@ -117,7 +128,8 @@ const popup = () =>
 
 The popup is never taller than the room on the side it opens on, and a submenu's popup never taller than its own: a
 long menu in a short window opens on the side where it fits whole, or where there is more room, and its items scroll
-inside it. The keys bring the item they move to into view, and a submenu closes once its item scrolls out of view.
+inside it, without overscroll bounce or scroll bars. The keys bring the item they move to into view, and a submenu
+closes once its item scrolls out of view.
 The sheet stays below the status bar the same way. Draw the surface (background, border, shadow) with
 `popupClass`, around the items, so it stays in place while they scroll.
 
@@ -160,7 +172,8 @@ it. A view's own `onContextMenu` tells these openings apart by `pointerType`, wh
 
 When you control `open` and set it to `true` yourself, for a shortcut of your own or for a list that has the focus
 while one of its rows is the one asked about, the menu opens the same way: below the trigger, with the keyboard
-focus on its first enabled item, and closing it gives the focus back to the trigger.
+focus on its first enabled item, and closing it gives the focus back to the trigger. On macOS and iOS, a menu a pointer opened
+gives it back where it was before it opened: a press there gives the trigger no focus, so your app's shortcuts keep their keys.
 
 ## Checkable items
 
@@ -171,46 +184,6 @@ indicator: the part before its content (`indicatorClass`, `indicatorStyle`) arou
 (`indicator`). The mark is made once and kept; the indicator's `checked:` classes show and hide it, or the mark's own
 `group-checked:` classes with `group` in `indicatorClass`. `closeOnSelect={false}` keeps the menu open, so a setting
 shows its new value at once.
-
-```rust tabs
-use nsh_base::{menu, menu_item};
-use nsh_core::{element::StyleRefinement, prelude::*};
-
-fn view_menu(sidebar: Signal<bool>, sort: Signal<&'static str>) -> impl IntoElement {
-    // The indicator part shows the mark while the item is checked.
-    let part = |s: StyleRefinement| s.w(px(16.0)).opacity(0.0).checked(|s| s.opacity(1.0));
-    let by = move |label: &'static str| {
-        menu_item()
-            .role(AccessibilityRole::MenuItemRadio)
-            .checked(move || Some(sort.get() == label))
-            .indicator_style(part)
-            .indicator(text("✓"))
-            .on_select(move || sort.set(label))
-            .flex_row()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .child(text(label))
-    };
-    menu()
-        .trigger(view().px_3().py_2().child(text("View")))
-        .child(
-            menu_item()
-                .checked(move || Some(sidebar.get()))
-                .close_on_select(false)
-                .indicator_style(part)
-                .indicator(text("✓"))
-                .on_select(move || sidebar.set(!sidebar.get_untracked()))
-                .flex_row()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .child(text("Show sidebar")),
-        )
-        .child(by("Name"))
-        .child(by("Date modified"))
-}
-```
 
 ```tsx tabs
 import { Text, View, signal } from "nsh";
@@ -250,6 +223,46 @@ function ViewMenu() {
       </Each>
     </Menu>
   );
+}
+```
+
+```rust tabs
+use nsh_base::{menu, menu_item};
+use nsh_core::{element::StyleRefinement, prelude::*};
+
+fn view_menu(sidebar: Signal<bool>, sort: Signal<&'static str>) -> impl IntoElement {
+    // The indicator part shows the mark while the item is checked.
+    let part = |s: StyleRefinement| s.w(px(16.0)).opacity(0.0).checked(|s| s.opacity(1.0));
+    let by = move |label: &'static str| {
+        menu_item()
+            .role(AccessibilityRole::MenuItemRadio)
+            .checked(move || Some(sort.get() == label))
+            .indicator_style(part)
+            .indicator(text("✓"))
+            .on_select(move || sort.set(label))
+            .flex_row()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .child(text(label))
+    };
+    menu()
+        .trigger(view().px_3().py_2().child(text("View")))
+        .child(
+            menu_item()
+                .checked(move || Some(sidebar.get()))
+                .close_on_select(false)
+                .indicator_style(part)
+                .indicator(text("✓"))
+                .on_select(move || sidebar.set(!sidebar.get_untracked()))
+                .flex_row()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .child(text("Show sidebar")),
+        )
+        .child(by("Name"))
+        .child(by("Date modified"))
 }
 ```
 
@@ -354,7 +367,8 @@ menu()
 ## The system's menu: MenuButton
 
 `Menu` draws a menu in your app's look on every device. When an app wants the system's own menu instead (the iOS
-pull-down menu, with its placement, motion and Liquid Glass on iOS 26), `MenuButton` shows one from a trigger you draw:
+pull-down menu, with its placement, motion and Liquid Glass on iOS 26; Android's popup menu), `MenuButton` shows one
+from a trigger you draw:
 
 ```tsx
 import { MenuButton } from "nsh/base";
@@ -366,7 +380,7 @@ import { MenuButton } from "nsh/base";
     { id: "settings", label: "Settings", icon: "gearshape" },
     { id: "read", label: "Mark all as read", disabled: !unread() },
     { id: "", label: "Language", items: languages.map((l) => ({ id: l.id, label: l.label, checked: l.id === lang() })) },
-    { id: "", label: "Appearance", inline: true, items: [
+    { id: "", label: "Appearance", inline: true, singleSelection: true, items: [
       { id: "light", label: "Light", checked: !dark() },
       { id: "dark", label: "Dark", checked: dark() },
     ] },
@@ -380,36 +394,53 @@ import { MenuButton } from "nsh/base";
 ```
 
 The items are data, each with an `id` of yours that `onSelect({ id })` reports; a check, `disabled` and `destructive`
-(red on iOS) are the item's state, the app's to change; an item with `items` is a submenu, or with `inline` a section
-shown in place under its `label`. The children, `class` and `style` are the trigger, drawn by the app on every platform.
+(red on iOS, the theme's error color on Android) are the item's state, the app's to change; an item with `items` is a submenu, or with `inline` a section
+shown in place under its `label`. With `singleSelection`, a submenu's or a section's own actions are one choice (a sort
+order, an appearance) and the app checks one: iOS shows it as a single-selection menu, Android as radio buttons, the
+desktops as check marks; without it, checks are independent. The choice is that menu's own actions: a section or
+submenu inside it sets its own. A menu whose items are all one choice puts them in an untitled `inline` section with
+`singleSelection` (`{ id: "", label: "", inline: true, singleSelection: true, items }`). The children, `class` and
+`style` are the trigger, drawn by the app on every platform.
 
 - **iOS and Mac Catalyst**: the trigger is covered by a transparent `UIButton` whose `UIMenu` is its primary action:
   a tap, VoiceOver's activation or a hardware keyboard opens it at once, without waiting for JS. `icon` is an SF
-  Symbol; `title` heads the menu. VoiceOver reaches the button, named by `accessibilityLabel`, and not the trigger's
+  Symbol; `title` heads the menu. The menu grows out of the trigger, which hides while the menu is up and comes back as it
+  closes, as a system button does. VoiceOver reaches the button, named by `accessibilityLabel`, and not the trigger's
   content under it. New `items` change the menu the next time it opens.
 - **Desktops (macOS, Windows, Linux)**: a press shows the items as the platform's context menu at the pointer (as
   `Menu.popup` from `nsh/desktop`), sections between separators; `icon`, `title` and `destructive` are not shown.
-- **Android and the web**: there is no system menu for a view; the trigger shows and opens nothing. Use `Menu` there,
-  picked by `platform.os`.
+- **Android**: a transparent button over the trigger opens the system's popup menu below it at once, lined up with the
+  trigger's end when the trigger is in the end half of the window. `title` is the menu's first row, which cannot be
+  chosen (TalkBack reads it as a disabled item); `svg`, an SVG document, is the item's icon, drawn in the item's text
+  color on Android 10 and later (`icon` is iOS's). Checks, radio buttons, submenus and sections are the system's. A
+  tap outside closes the menu as the finger lifts; the back button and the back gesture close only the menu, so a
+  dialog under it stays open.
+- **The web**: there is no system menu for a view; the trigger shows and opens nothing. Use `Menu` there, picked by
+  `platform.os`.
 
 | Prop | Rust | Type | Default | Description |
 |---|---|---|---|---|
 | `items` | `.items(..)` | `MenuButtonItem[]` | `[]` | The menu's items, in order. |
-| `title` | `.title(..)` | `string` | none | iOS: the menu's title, above its items. |
+| `title` | `.title(..)` | `string` | none | iOS and Android: the menu's title, above its items. |
 | `disabled` | `.disabled(..)` | `boolean` | `false` | It cannot be pressed and opens nothing. |
 | `accessibilityLabel` | `.accessibility_label(..)` | `string` | none | What screen readers say for the button. |
+| `accessibilityHint` | `.accessibility_hint(..)` | `string` | none | Explains what opening the menu offers, as a view's `accessibilityHint`. |
 | `class`, `style`, `children` | style methods, `.child(..)` | | none | The trigger the app draws. |
 
-`MenuButtonItem` is `{ id, label, icon?, checked?, disabled?, destructive?, items?, inline? }` (Rust:
-`MenuButtonItem::new(id, label)`, `::submenu(label, items)`, `::section(label, items)`, then `.icon(..)`,
-`.checked(..)`, `.disabled(..)`, `.destructive(..)`). Its one event is `onSelect({ id })` (Rust:
+`accessibilityHint` follows reactive values; setting it to `undefined` removes the hint. On iOS and Android, the
+hint reaches the native button that screen readers activate.
+
+`MenuButtonItem` is `{ id, label, icon?, svg?, checked?, disabled?, destructive?, items?, inline?, singleSelection? }`
+(Rust: `MenuButtonItem::new(id, label)`, `::submenu(label, items)`, `::section(label, items)`, then `.icon(..)`,
+`.svg(..)`, `.checked(..)`, `.disabled(..)`, `.destructive(..)`, `.single_selection(..)`). Its one event is `onSelect({ id })` (Rust:
 `.on_select(|id: &SharedString| ..)`), after the menu closed.
 
-## The system's context menu on iOS
+## The system's context menu on iOS and Android
 
 On iOS a held finger on a message, a photo or a row usually brings up the system's context menu: the view lifts over
-the blurred screen, with the system's haptics and motion, and the menu shows beside it. Give a `ContextMenu` the same
-items as `MenuButton` and iOS shows that menu, while the children stay the menu of the other platforms:
+the blurred screen, with the system's haptics and motion, and the menu shows beside it. On Android it brings up the
+system's popup menu by the view. Give a `ContextMenu` the same items as `MenuButton` and iOS and Android show that
+menu, while the children stay the menu of the other platforms:
 
 ```tsx
 import { ContextMenu, MenuItem } from "nsh/base";
@@ -435,11 +466,15 @@ import { ContextMenu, MenuItem } from "nsh/base";
   the menu is made from `items` (`MenuButtonItem`s, SF Symbol icons, `title` above them). `onOpenChange`, `onOpen`,
   `onSelect({ id })`, `onCancel` and `onClose` report what happened, as for the drawn menu. The system opens this menu
   only for the user: `open` set to `true` shows nothing, and `open` set to `false` closes it.
-- **Android, the desktops and the web**: `items`, `title` and `onSelect` are not used. The children are the menu, drawn
-  as without `items`, and each `MenuItem`'s `onSelect` reports the choice.
+- **Android**: a held finger opens the system's popup menu, with the system's long-press haptic, below the trigger and
+  lined up with its end (below the held point when the trigger's bottom is out of sight). `title` is its first row
+  and `svg` the items' icons, as for `MenuButton`; `preview` is not used. It reports the same events, and unlike iOS
+  the app can open it: `open` set to `true` shows it below the trigger.
+- **The desktops and the web**: `items`, `title` and `onSelect` are not used. The children are the menu, drawn as
+  without `items`, and each `MenuItem`'s `onSelect` reports the choice.
 
-The trigger's own presses keep working beside the held finger. Without `items`, iOS shows the drawn menu, as the other
-platforms do.
+The trigger's own presses keep working beside the held finger. Without `items`, iOS and Android show the drawn menu,
+as the other platforms do.
 
 ### A preview in place of the trigger
 
@@ -491,8 +526,8 @@ iOS only.
 | `disabled` | `.disabled(..)` | `boolean` | `false` | Nothing opens it: not the secondary button, held fingers, the keyboard or a screen reader. |
 | `offset` | `.offset(..)` | `number` | `0` | As a popup: the gap between the pointer and the popup. |
 | `margin` | `.margin(..)` | `number` | `0` | As a popup: the distance it keeps from the edges of the safe area. |
-| `items` | `.items(..)` | `MenuButtonItem[]` | `[]` | iOS only: the system's context menu, in place of the children. Not used on the other platforms, which draw the children. |
-| `title` | `.title(..)` | `string` | none | iOS only: the system's menu's title, above its items. Not used on the other platforms. |
+| `items` | `.items(..)` | `MenuButtonItem[]` | `[]` | iOS and Android: the system's context menu, in place of the children. Not used on the other platforms, which draw the children. |
+| `title` | `.title(..)` | `string` | none | iOS and Android: the system's menu's title, above its items. Not used on the other platforms. |
 | `preview` | `.preview(..)` | `JSX.Element` | none | iOS only, with `items`: what the system lifts beside its menu in place of the trigger. Made when a finger goes down, gone once the menu closed. |
 
 ### MenuItem

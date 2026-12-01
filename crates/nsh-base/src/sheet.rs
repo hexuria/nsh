@@ -295,7 +295,7 @@ pub fn Sheet(props: SheetProps, cx: Scope<SheetEvent>) -> impl IntoElement {
                             .right_0()
                             .bottom(above)
                             .max_h(bottom_panel_max_height()),
-                        Placement::Bottom => s.left_0().right_0().bottom_0(),
+                        Placement::Bottom => s.left_0().right_0().bottom(above),
                         Placement::Top => s.left_0().right_0().top_0(),
                         Placement::Left => s.top_0().bottom(above).left_0(),
                         Placement::Right => s.top_0().bottom(above).right_0(),

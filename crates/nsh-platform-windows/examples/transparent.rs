@@ -1,7 +1,10 @@
-//! A transparent, borderless window that stays out of the taskbar
-//! (`AppOptions::transparent`, `AppOptions::skip_taskbar`): a translucent
-//! rounded card on the desktop, dragged by its body, with buttons that put
-//! it back in the taskbar and close it.
+//! A transparent, borderless window that stays out of the taskbar: a
+//! translucent rounded card on the desktop over the system's blur of what is
+//! behind it (`windows_backdrop`, Windows 11 and later), dragged by its body,
+//! with buttons that turn the blur off and on, put it back in the taskbar
+//! and close it. The window is the
+//! one the app declares: `transparent: true` and `taskbar: false` are its
+//! attributes (`AppOptions` describe the invisible app host).
 //!
 //! `cargo run -p nsh-platform-windows --example transparent`
 
@@ -10,7 +13,9 @@
 #[cfg(target_os = "windows")]
 mod app {
     use nsh_base::button;
-    use nsh_core::{Color, element::desktop as window, prelude::*};
+    use nsh_core::{
+        Color, WindowsBackdrop, desktop::WindowAttributes, element::desktop, prelude::*,
+    };
 
     fn action(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
         button()
@@ -81,9 +86,6 @@ fn main() -> std::process::ExitCode {
         AppSource::Rust(Root::of::<app::Card>()),
         AppOptions {
             title: "Transparent".to_owned(),
-            size: (360, 200),
-            transparent: true,
-            skip_taskbar: true,
             ..Default::default()
         },
     )

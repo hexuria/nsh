@@ -3,9 +3,11 @@
 // its top right, and every readout a text of the main window: the windows
 // the tests open go to its bottom left corner (or where the platform puts
 // them: GTK centers a dialog or a panel on its parent), so they never cover
-// what a test presses on a real platform.
+// what a test presses on a real platform. The one control inside a window
+// the app opens is the viewer's pin, which shows while the pointer is over
+// the viewer.
 import { mount, platform, signal, Text, View } from "nsh";
-import { currentWindow, focusedWindow, Window, type WindowOptions, type WindowRef, type WindowState, windows } from "nsh/desktop";
+import { currentWindow, focusedWindow, Window, type WindowOptions, type WindowState, windows } from "nsh/desktop";
 
 const round = (n: number) => Math.round(n);
 
@@ -43,6 +45,7 @@ const placed = (s: WindowState | null | undefined, asked: WindowOptions["default
 let notesAsked: WindowOptions["defaultPosition"];
 
 const opened = signal("none");
+const pins = signal(0);
 const notesSeen = signal("none");
 const panelSeen = signal("none");
 const closes = signal(0);
@@ -58,13 +61,9 @@ const popupLog = signal("none");
 const dialogLog = signal("none");
 const guardLog = signal("none");
 
-/** The main window, kept from the app's render: handlers have no window
- * to ask `currentWindow()` about. */
-let main: WindowRef;
-
 /** The main window's bottom left corner, where the windows open. */
 function corner(): WindowOptions["defaultPosition"] {
-  const b = main.state()?.bounds;
+  const b = Window.get("main")?.state()?.bounds;
   return b ? { x: b.origin.x + 24, y: b.origin.y + b.size.height - 200 } : "center";
 }
 
@@ -106,6 +105,25 @@ function openPalette() {
   palette.focus();
 }
 
+/** What the viewer shows: a pin while the pointer is over it, as a
+ * picture-in-picture window shows its controls. */
+function Viewer() {
+  const over = signal(false);
+  return (
+    <View testID="viewer-surface" onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)} style={{ flex: 1, padding: 12 }}>
+      <If when={over()}>
+        <View onPress={() => pins.set(pins() + 1)} style={{ alignSelf: "flex-start", paddingHorizontal: 6, borderWidth: 1, borderRadius: 4 }}>
+          <Text>Pin viewer</Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function openViewer() {
+  Window.open(Viewer, { id: "viewer", title: "Viewer", defaultSize: { width: 220, height: 140 }, defaultPosition: corner() });
+}
+
 function openNotes() {
   notesAsked = corner();
   const first = Window.open(Notes, { id: "notes", title: "Notes", defaultSize: { width: 220, height: 140 }, defaultPosition: notesAsked });
@@ -126,8 +144,8 @@ function Action(props: { label: string; onPress: () => void }) {
   );
 }
 
-function App() {
-  main = currentWindow();
+function Main() {
+  const main = currentWindow();
   return (
     <View style={{ flex: 1 }}>
       <View style={{ position: "absolute", left: 12, top: 12, right: 340, gap: 2 }}>
@@ -141,6 +159,7 @@ function App() {
         <Text>{`Close events: ${closes()}`}</Text>
         <Text>{`Outside: ${outside()}`}</Text>
         <Text>{`Overlay: ${overlay()}`}</Text>
+        <Text>{`Pins: ${pins()}`}</Text>
         <Text>{`Notes: ${describe(notes()?.state())}`}</Text>
         <Text>{`Notes on display: ${onDisplay(notes()?.state())}`}</Text>
         <Text>{`Notes placed: ${placed(notes()?.state(), notesAsked)}`}</Text>
@@ -170,6 +189,7 @@ function App() {
         <Action label="Open guard" onPress={() => guardOpen.set(true)} />
         <Action label="Close guard" onPress={() => Window.get("guard")?.close()} />
         <Action label="Focus main" onPress={() => main.focus()} />
+        <Action label="Open viewer" onPress={openViewer} />
         <Action
           label="Call outside"
           onPress={() => {
@@ -194,6 +214,16 @@ function App() {
           }}
         />
       </View>
+    </View>
+  );
+}
+
+function App() {
+  return (
+    <>
+      <Window id="main">
+        <Main />
+      </Window>
       {/* A panel, controlled: the app closing it hears no onOpenChange. */}
       <Window
         id="panel"
@@ -257,7 +287,7 @@ function App() {
       >
         <Text>Inside guard</Text>
       </Window>
-    </View>
+    </>
   );
 }
 

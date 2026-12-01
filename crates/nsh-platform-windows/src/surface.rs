@@ -42,8 +42,9 @@ enum Message {
     Error(String),
     Frame,
     HotUpdateFailed,
-    /// The engine laid the app out at this size ([`MountSink::resized`]).
-    Resized(Size<Points>),
+    /// The engine laid a root out at this size ([`MountSink::resized`],
+    /// [`MountSink::root_resized`]).
+    Resized(NodeId, Size<Points>),
     /// A function the app runs on the main thread
     /// ([`MountSink::run_on_main_thread`]), after the batches before it.
     Run(MainThreadTask),
@@ -370,7 +371,11 @@ impl MountSink for Sink {
     }
 
     fn resized(&self, size: Size<Points>) {
-        self.send(Message::Resized(size));
+        self.send(Message::Resized(ROOT_ID, size));
+    }
+
+    fn root_resized(&self, id: NodeId, size: Size<Points>) {
+        self.send(Message::Resized(id, size));
     }
 
     fn run_on_main_thread(&self, task: MainThreadTask) {
@@ -438,11 +443,18 @@ pub(crate) struct Surface {
     pub(crate) file_drop: crate::file_drop::State,
     engine: RefCell<Option<Engine>>,
     control: RefCell<Option<EngineControl>>,
+    #[cfg(test)]
+    recorded_events: RefCell<Option<Vec<(NodeId, EventKind, EventPayload)>>>,
     /// The URLs the app was launched with, for the next engine to start
     /// ([`Surface::set_launch_links`]).
     launch_links: RefCell<Vec<String>>,
     rx: RefCell<Option<Receiver<Message>>>,
     pending: RefCell<Arc<AtomicBool>>,
+    /// The queue is being drained ([`Surface::drain`]).
+    draining: Cell<bool>,
+    /// A wake-up came while the queue was drained or a batch applied
+    /// ([`Surface::drain`]): the queue is drained again once it is done.
+    drain_deferred: Cell<bool>,
     /// The window drawn into (shared with the engine's sink).
     hwnd: Arc<std::sync::atomic::AtomicIsize>,
     /// Pixels per point.
@@ -555,6 +567,9 @@ pub(crate) struct Surface {
     pub(crate) shortcuts: RefCell<Vec<ShortcutHandler>>,
     /// The app's own windows besides this one (`Window.open`).
     pub(crate) windows: RefCell<Vec<Rc<crate::app_window::AppWindow>>>,
+    /// The app's icon, an `.ico` file, for its own windows' title bars and
+    /// taskbar buttons (a top-level app's [`AppOptions::icon`](crate::AppOptions::icon)).
+    pub(crate) icon: RefCell<Option<std::path::PathBuf>>,
     /// The root view the input being handled is in: a window of the app's
     /// own's ([`crate::app_window::enter`]), or [`Surface::root`].
     pub(crate) input_root: RefCell<Option<NshView>>,
@@ -584,9 +599,13 @@ impl Surface {
             file_drop: Default::default(),
             engine: RefCell::new(None),
             control: RefCell::new(None),
+            #[cfg(test)]
+            recorded_events: RefCell::new(None),
             launch_links: RefCell::new(Vec::new()),
             rx: RefCell::new(None),
             pending: RefCell::new(Arc::new(AtomicBool::new(false))),
+            draining: Cell::new(false),
+            drain_deferred: Cell::new(false),
             hwnd: Arc::new(std::sync::atomic::AtomicIsize::new(0)),
             scale: Cell::new(1.0),
             pixels: Cell::new((0, 0)),
@@ -634,6 +653,7 @@ impl Surface {
             resize_late: Cell::new(false),
             shortcuts: RefCell::default(),
             windows: RefCell::default(),
+            icon: RefCell::default(),
             input_root: RefCell::default(),
             chrome: Default::default(),
             main_unshown: Cell::new(true),
@@ -885,7 +905,44 @@ impl Surface {
         ) {
             self.chrome.context_area.take();
         }
+        #[cfg(test)]
+        if let Some(log) = self.recorded_events.borrow_mut().as_mut() {
+            log.push((id, kind, payload));
+            return;
+        }
         self.control(|c| c.dispatch_event(id, kind, payload));
+    }
+
+    /// A queue as an engine's ([`Surface::start`]'s sink) for a test
+    /// without one: what it is sent wakes the window and is drained there.
+    #[cfg(test)]
+    fn queue_for_test(&self) -> Sink {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let pending = Arc::new(AtomicBool::new(false));
+        *self.rx.borrow_mut() = Some(rx);
+        *self.pending.borrow_mut() = pending.clone();
+        Sink {
+            hwnd: self.hwnd.clone(),
+            tx,
+            pending,
+        }
+    }
+
+    /// Records events passed to [`Surface::event`] instead of forwarding them
+    /// to an engine, for unit tests without a running engine.
+    #[cfg(test)]
+    pub(crate) fn record_events(&self) {
+        *self.recorded_events.borrow_mut() = Some(Vec::new());
+    }
+
+    /// Drains events recorded since [`Surface::record_events`] or the last call.
+    #[cfg(test)]
+    pub(crate) fn take_events(&self) -> Vec<(NodeId, EventKind, EventPayload)> {
+        self.recorded_events
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// The view of node `id`.
@@ -913,6 +970,32 @@ impl Surface {
             self.control(|c| c.set_environment(environment));
             crate::system::environment_applied(self);
         }
+    }
+
+    /// Tells the engine the window size and scale the app sees
+    /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
+    /// window's, the first of its own windows still open
+    /// ([`crate::app_window::primary`]), as the user resizes it, else this
+    /// surface's (an embedded view, or a host whose app shows no window).
+    /// The host's own window never shows: reporting its size would leave
+    /// the app's layout at the host's size whatever the user does with the
+    /// window they see.
+    pub(crate) fn window_environment(&self) {
+        let (size, scale) = crate::app_window::primary(self).unwrap_or_else(|| {
+            let s = self.root.state();
+            (s.frame.size, self.scale.get())
+        });
+        let mut env = self.environment.get();
+        if env.window == size && env.pixel_ratio == scale {
+            return;
+        }
+        env.window = size;
+        env.pixel_ratio = scale;
+        // Only the size changed: the appearance stays as it was applied
+        // (`set_environment` applies it again), which a live resize would
+        // otherwise do on every step.
+        self.environment.set(env);
+        self.control(|c| c.set_environment(env));
     }
 
     /// The window's client area is `pixels` big at `scale` pixels per point.
@@ -953,20 +1036,21 @@ impl Surface {
         for f in self.on_resized.borrow().iter() {
             f(width, height);
         }
-        self.await_layout(Size::new(Points(width), Points(height)));
+        self.await_layout(ROOT_ID, Size::new(Points(width), Points(height)));
         self.invalidate();
     }
 
-    /// Waits for the engine's layout at `size` and applies what it sent
-    /// meanwhile, so the frame `WM_SIZE` draws shows the app at the window's
+    /// Waits for the engine's layout of root `id` at `size` and applies what
+    /// it sent meanwhile, so the frame `WM_SIZE` draws shows the window at its
     /// new size rather than growing around stale content. The one place the
     /// main thread waits for the engine: at most [`RESIZE_WAIT`], and an
     /// engine that misses it (JS busy) is not waited for again until it
     /// reports a resize done, so a busy app resizes as before.
-    fn await_layout(self: &Rc<Self>, size: Size<Points>) {
+    pub(crate) fn await_layout(self: &Rc<Self>, id: NodeId, size: Size<Points>) {
         if self.resize_late.get()
             || size.width.0 <= 0.0
             || size.height.0 <= 0.0
+            || self.draining.get()
             || self.mounter.try_borrow_mut().is_err()
             || self.control.borrow().is_none()
         {
@@ -975,6 +1059,17 @@ impl Surface {
         let Some(rx) = self.rx.borrow().clone() else {
             return;
         };
+        self.as_the_drain(|| self.apply_until_resized(&rx, id, size));
+    }
+
+    /// Applies what the engine sends until it laid root `id` out at `size`,
+    /// for at most [`RESIZE_WAIT`] ([`Surface::await_layout`]).
+    fn apply_until_resized(
+        self: &Rc<Self>,
+        rx: &Receiver<Message>,
+        id: NodeId,
+        size: Size<Points>,
+    ) {
         let deadline = std::time::Instant::now() + RESIZE_WAIT;
         let mut applied = false;
         loop {
@@ -982,7 +1077,7 @@ impl Surface {
                 self.resize_late.set(true);
                 break;
             };
-            let done = matches!(message, Message::Resized(s) if s == size);
+            let done = matches!(message, Message::Resized(i, s) if i == id && s == size);
             applied |= self.handle(message);
             if done {
                 break;
@@ -1196,7 +1291,37 @@ impl Surface {
     }
 
     /// Applies what the engine sent (`WM_NSH_WAKE`).
+    ///
+    /// Not inside a drain or a batch being applied: a call made there may
+    /// pump the thread's messages (a COM call to another process, a shell
+    /// handler) and dispatch the wake-up here, with the mounter borrowed
+    /// and the batches before it not all applied. The queue then waits:
+    /// the next wake-up comes when the engine sends more, and the drain
+    /// under way (this one, or [`Surface::await_layout`]'s) drains it again
+    /// when it is done.
     pub(crate) fn drain(self: &Rc<Self>) {
+        if self.draining.get() || self.mounter.try_borrow_mut().is_err() {
+            self.drain_deferred.set(true);
+            self.pending.borrow().store(false, Ordering::Release);
+            return;
+        }
+        self.as_the_drain(|| self.drain_queued());
+    }
+
+    /// Runs `f`, which applies what the engine sent, as the queue's one
+    /// drain: a wake-up that comes meanwhile waits ([`Surface::drain`]),
+    /// and is asked for again after it, or the batches sent after the ones
+    /// `f` took wait for the engine's next message.
+    fn as_the_drain(&self, f: impl FnOnce()) {
+        self.draining.set(true);
+        f();
+        self.draining.set(false);
+        if self.drain_deferred.take() {
+            self.wake();
+        }
+    }
+
+    fn drain_queued(self: &Rc<Self>) {
         let started = self
             .fps
             .borrow()
@@ -1217,6 +1342,14 @@ impl Surface {
         self.ensure_ticking();
         if let (Some(started), Some(fps)) = (started, self.fps()) {
             fps.drained(started.elapsed(), applied);
+        }
+    }
+
+    /// Asks the message loop to drain the queue ([`Surface::drain`]), as
+    /// the engine's sink does.
+    fn wake(&self) {
+        if !self.pending.borrow().swap(true, Ordering::AcqRel) {
+            crate::window::wake(self.hwnd.load(Ordering::Acquire));
         }
     }
 
@@ -1278,8 +1411,21 @@ impl Surface {
 
     fn apply(self: &Rc<Self>, batch: &MountBatch) {
         crate::access::prepare(batch);
+        // The toasts' and the badge's COM calls to the shell may pump the
+        // thread's messages (a tick, a deadline's timer, which write the
+        // animated values): they run once the batch is applied, the mounter
+        // free.
+        let mut notifications = Vec::new();
         for item in &batch.items {
             self.anim.borrow_mut().apply(item);
+            if let MountItem::Command {
+                command: Command::Notification(command),
+                ..
+            } = item
+            {
+                notifications.push(command);
+                continue;
+            }
             if !matches!(
                 item,
                 MountItem::Animation(_) | MountItem::AnimationBindings { .. }
@@ -1317,6 +1463,9 @@ impl Surface {
         }
         crate::access::batch_applied(self);
         crate::input::batch_applied(self);
+        for command in notifications {
+            crate::notifications::command(self, command);
+        }
     }
 
     /// Writes the animated values to the views and reports finished
@@ -1474,7 +1623,7 @@ impl Surface {
             }
             surface.keeper.set(None);
             if surface.now.get() < at {
-                surface.frame();
+                surface.frame(false);
                 // Nothing composes, so no tick of the ticker's would pause
                 // it: this frame does when it leaves nothing to do.
                 if !surface.wants_frames()
@@ -1489,7 +1638,7 @@ impl Surface {
 
     /// One frame of the ticker (`WM_NSH_TICK`).
     pub(crate) fn tick(self: &Rc<Self>) {
-        self.frame();
+        self.frame(true);
         if let Some(t) = &*self.ticker.borrow() {
             if self.wants_frames() {
                 t.ticked();
@@ -1499,9 +1648,19 @@ impl Surface {
         }
     }
 
-    /// One frame at the clock's time: the ticker's, or one a deadline ran
-    /// without a tick ([`Surface::keep_deadline`]).
-    fn frame(self: &Rc<Self>) {
+    /// One frame at the clock's time: the ticker's (`drawn`), or one a
+    /// deadline ran without a tick ([`Surface::keep_deadline`]), which keeps
+    /// the real time ([`nsh_core::animation::Animator::tick_frame`]).
+    fn frame(self: &Rc<Self>, drawn: bool) {
+        // Not while a batch is applied: a call it makes that pumps the
+        // thread's messages may dispatch a tick or a deadline's timer here,
+        // and writing the animated values borrows the mounter the batch
+        // holds. The frame is skipped: the tick still counts as handled
+        // ([`Surface::tick`]), so the ticker posts the next one, and the
+        // deadline's timer is set again.
+        if self.mounter.try_borrow_mut().is_err() {
+            return;
+        }
         let started = self
             .fps
             .borrow()
@@ -1513,7 +1672,11 @@ impl Surface {
         let now = self.clock();
         self.now.set(now);
         if self.anim.borrow().animating() {
-            self.anim.borrow_mut().tick(now);
+            if drawn {
+                self.anim.borrow_mut().tick_frame(now);
+            } else {
+                self.anim.borrow_mut().tick(now);
+            }
             self.write_animations();
         }
         if self.js_frame.replace(false) {

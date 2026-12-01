@@ -12,10 +12,10 @@ use std::{
 use nsh_base::{OtpInputCompleteEvent, input, otp_input};
 use nsh_core::{
     AutoFill, Color, Command, EventKind, EventPayload, MountItem, NodeId, PasteEvent, PayloadValue,
-    Size, element::Root, prelude::*,
+    Size, prelude::*,
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::Headless;
+use nsh_testing::{DragOptions, Headless};
 
 /// The inputs made: their ids, whether each is secure, and whether it is
 /// a one-time code's field.
@@ -27,7 +27,7 @@ fn start<C: Component<Props = ()>>() -> Headless {
 
 /// [`start`] on a given system, as that platform's backend runs.
 fn start_on<C: Component<Props = ()>>(os: nsh_core::platform::Os) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<C>());
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<C>());
     config.viewport = Size::new(px(390.0), px(844.0));
     config.environment.os = os;
     let mut app = Headless::start(config).unwrap();
@@ -40,7 +40,7 @@ fn start_on<C: Component<Props = ()>>(os: nsh_core::platform::Os) -> Headless {
 fn start_observing<C: Component<Props = ()>>() -> (Headless, Inputs) {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(px(390.0), px(844.0)),
-        ..EngineConfig::new(Root::of::<C>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<C>())
     })
     .unwrap();
     let inputs: Inputs = Arc::new(Mutex::new(Vec::new()));
@@ -252,7 +252,7 @@ fn Filled() -> impl IntoElement {
 fn start_filled() -> (Headless, Arc<Mutex<HashMap<NodeId, bool>>>) {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(px(390.0), px(844.0)),
-        ..EngineConfig::new(Root::of::<Filled>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<Filled>())
     })
     .unwrap();
     let styles = Arc::new(Mutex::new(HashMap::new()));
@@ -488,7 +488,7 @@ fn the_caret_blinks_without_mount_items() {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(px(390.0), px(844.0)),
         clock: nsh_engine::Clock::manual(std::time::SystemTime::now()),
-        ..EngineConfig::new(Root::of::<Uncontrolled>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<Uncontrolled>())
     })
     .unwrap();
     let items = Arc::new(Mutex::new(0usize));
@@ -946,7 +946,7 @@ fn Selected() -> impl IntoElement {
 fn start_selected() -> (Headless, Arc<Mutex<HashMap<NodeId, bool>>>) {
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(px(390.0), px(844.0)),
-        ..EngineConfig::new(Root::of::<Selected>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<Selected>())
     })
     .unwrap();
     let styles = Arc::new(Mutex::new(HashMap::new()));
@@ -994,7 +994,7 @@ fn start_desktop<C: Component<Props = ()>>() -> Headless {
 
 /// [`start_desktop`] on the desktop system `os`.
 fn start_desktop_on<C: Component<Props = ()>>(os: nsh_core::platform::Os) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<C>());
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<C>());
     config.viewport = Size::new(px(390.0), px(844.0));
     config.environment.os = os;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
@@ -1065,8 +1065,12 @@ fn a_drag_selects_the_digits_it_moves_over_on_the_desktop() {
     // The input is 6 cells of 30 in a row, x 0 to 180. The drag starts
     // at its center (x 90, the edge after digit 3) and moves 60 left,
     // ending at x 30 (the edge after digit 1).
-    app.drag("label:Code", Point::new(px(-60.0), px(0.0)))
-        .unwrap();
+    app.drag(
+        "label:Code",
+        Point::new(px(-60.0), px(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
     app.wait(Duration::from_millis(80)).unwrap();
     assert_eq!(
         app.screen().input_selection("id:otp").unwrap(),
@@ -1277,7 +1281,7 @@ type FieldPointer = (Option<NodeId>, HashMap<NodeId, (PointerEvents, bool)>);
 fn the_field_keeps_the_pointer_on_linux() {
     use nsh_core::platform::Os;
     for (os, takes) in [(Os::Linux, true), (Os::MacOs, false), (Os::Windows, false)] {
-        let mut config = EngineConfig::new(Root::of::<Uncontrolled>());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Uncontrolled>());
         config.viewport = Size::new(px(390.0), px(844.0));
         config.environment.os = os;
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;

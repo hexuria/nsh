@@ -101,7 +101,7 @@ static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 pub struct Stoppable(());
 
 impl Stoppable {
-    /// Defers termination by the first stop signal until the command exits.
+    /// Starts a stoppable command guard.
     pub fn new() -> Stoppable {
         STOPPABLE.fetch_add(1, Ordering::SeqCst);
         Stoppable(())

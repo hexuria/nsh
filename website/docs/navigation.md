@@ -11,6 +11,77 @@ group: ui
 
 In Rust, import the builders by name next to the prelude (`use nsh_base::{dialog, nav_page, nav_stack};`; system alerts are `nsh_base::alert_dialog()`). The routes are a signal and the stack's children are its pages, one per route, kept by key (`each`): a page goes in to push it and out to pop it. In TSX, `createNavStack` holds the routes and `NavStack` renders them.
 
+```tsx tabs
+import { mount, Scroll, Text, View } from "nsh";
+import { createNavStack, NavPage, NavStack } from "nsh/base";
+import { Window } from "nsh/desktop";
+
+type Route = { name: "inbox" } | { name: "message"; id: number };
+
+const nav = createNavStack<Route>([{ name: "inbox" }]);
+
+// The page's header on the desktops and the web; iOS and Android show the system's, from `title`.
+function Header(props: { title: string }) {
+  return (
+    <View class="h-12 flex-row items-center gap-3 border-b border-gray-200 px-4">
+      <If when={nav.routes().length > 1}>
+        <Text role="button" onPress={() => nav.pop()} class="text-blue-600 active:opacity-60">
+          Back
+        </Text>
+      </If>
+      <Text style={{ fontSize: 17, fontWeight: "600" }}>{props.title}</Text>
+    </View>
+  );
+}
+
+function Inbox() {
+  return (
+    <NavPage title="Inbox" header={<Header title="Inbox" />}>
+      <Scroll style={{ flex: 1 }}>
+        <Each of={[1, 2, 3, 4, 5]}>
+          {(id) => (
+            <View onPress={() => nav.push({ name: "message", id: id() })} class="p-4 active:bg-gray-100">
+              <Text>Message {id()}</Text>
+            </View>
+          )}
+        </Each>
+      </Scroll>
+    </NavPage>
+  );
+}
+
+function Message(props: { id: number }) {
+  return (
+    <NavPage title={`Message ${props.id}`} header={<Header title={`Message ${props.id}`} />}>
+      <View style={{ flex: 1, padding: 16 }}>
+        <Text>The body of message {props.id}.</Text>
+      </View>
+    </NavPage>
+  );
+}
+
+function App() {
+  return (
+    <NavStack state={nav} style={{ flex: 1 }}>
+      {(route) => {
+        switch (route.name) {
+          case "inbox":
+            return <Inbox />;
+          case "message":
+            return <Message id={route.id} />;
+        }
+      }}
+    </NavStack>
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <App />
+  </Window>
+));
+```
+
 ```rust tabs
 use nsh_base::{nav_page, nav_stack};
 use nsh_core::prelude::*;
@@ -82,72 +153,6 @@ pub fn App() -> impl IntoElement {
 }
 ```
 
-```tsx tabs
-import { mount, Scroll, Text, View } from "nsh";
-import { createNavStack, NavPage, NavStack } from "nsh/base";
-
-type Route = { name: "inbox" } | { name: "message"; id: number };
-
-const nav = createNavStack<Route>([{ name: "inbox" }]);
-
-// The page's header on the desktops and the web; iOS and Android show the system's, from `title`.
-function Header(props: { title: string }) {
-  return (
-    <View class="h-12 flex-row items-center gap-3 border-b border-gray-200 px-4">
-      <If when={nav.routes().length > 1}>
-        <Text role="button" onPress={() => nav.pop()} class="text-blue-600 active:opacity-60">
-          Back
-        </Text>
-      </If>
-      <Text style={{ fontSize: 17, fontWeight: "600" }}>{props.title}</Text>
-    </View>
-  );
-}
-
-function Inbox() {
-  return (
-    <NavPage title="Inbox" header={<Header title="Inbox" />}>
-      <Scroll style={{ flex: 1 }}>
-        <Each of={[1, 2, 3, 4, 5]}>
-          {(id) => (
-            <View onPress={() => nav.push({ name: "message", id: id() })} class="p-4 active:bg-gray-100">
-              <Text>Message {id()}</Text>
-            </View>
-          )}
-        </Each>
-      </Scroll>
-    </NavPage>
-  );
-}
-
-function Message(props: { id: number }) {
-  return (
-    <NavPage title={`Message ${props.id}`} header={<Header title={`Message ${props.id}`} />}>
-      <View style={{ flex: 1, padding: 16 }}>
-        <Text>The body of message {props.id}.</Text>
-      </View>
-    </NavPage>
-  );
-}
-
-function App() {
-  return (
-    <NavStack state={nav} style={{ flex: 1 }}>
-      {(route) => {
-        switch (route.name) {
-          case "inbox":
-            return <Inbox />;
-          case "message":
-            return <Message id={route.id} />;
-        }
-      }}
-    </NavStack>
-  );
-}
-
-mount(App);
-```
-
 ## The stack's state
 
 In Rust, the routes are your own signal (`signal(vec![..])`, or `global::<Routes>()` for one the whole app reaches), and you push, pop and replace by updating it: `routes.update(|r| r.push(route))`, `r.pop()`, `r.truncate(1)`, `routes.set(..)`. Each page's key (here the route's `Debug` text) tells the stack which page is which, so pages whose route stays keep their state; give routes that may repeat a unique key. Handle each page's `on_dismiss`: the user went back natively, and the route (with those above it) leaves your signal.
@@ -169,6 +174,16 @@ To start several pages deep, pass more routes: `createNavStack<Route>([{ name: "
 When the user leaves a page natively (the back button in the header, a swipe back on iOS, Android's back button or gesture, the desktops' back keys and mouse button, the browser's back button), the TSX stack removes that route from its state for you, so `routes()` always matches what is on screen; a Rust page reports it with `on_dismiss`, as above.
 
 A route carries what the page needs. The gallery apps push routes that hold what makes the page, which keeps the route type small when there are many pages:
+
+```ts tabs
+import { type JSX } from "nsh";
+import { createNavStack } from "nsh/base";
+
+export type Route = { name: "home" } | { name: "page"; page: () => JSX.Element };
+export const nav = createNavStack<Route>([{ name: "home" }]);
+
+// Elsewhere: nav.push({ name: "page", page: Settings });
+```
 
 ```rust tabs
 use std::rc::Rc;
@@ -199,16 +214,6 @@ pub fn routes() -> Signal<Routes> {
 // Elsewhere: routes().update(|r| r.0.push(Route { key: "settings".into(), page: Rc::new(settings) }));
 ```
 
-```ts tabs
-import { type JSX } from "nsh";
-import { createNavStack } from "nsh/base";
-
-export type Route = { name: "home" } | { name: "page"; page: () => JSX.Element };
-export const nav = createNavStack<Route>([{ name: "home" }]);
-
-// Elsewhere: nav.push({ name: "page", page: Settings });
-```
-
 ## NavStack
 
 In Rust, `nav_stack()` is a view whose children are its pages, bottom to top; style it as any view (`.flex_1()`). In TSX:
@@ -230,7 +235,7 @@ Pages stay mounted while their route is in the stack: going back shows the previ
 
 A page (`nav_page()` in Rust, `NavPage` in TSX) wraps a page's content and carries its header. iOS and Android show their system header, set up by the title and the header options. The desktops and the web show the page's header slot (`.header(..)`, TSX `header`), your own views, at the top of the page: as wide as the page, as tall as it lays out, with the content below it. Give a page both, as the example above does, and it looks at home everywhere. All options are reactive: change a signal and the header follows.
 
-In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`, `.header(..)`, `.header_visible(..)`, `.header_transparent(..)`, `.header_style_with(..)`, `.header_style(..)`, `.header_back_visible(..)`, `.header_left(..)`, `.header_right(..)`, `.header_title(..)`, `.header_large_title(..)`, `.header_back_title(..)`, `.header_right_items(..)`, `.animation(ScreenAnimation::Fade)`, `.status_bar(..)`, `.pop_on_swipe(..)`, `.pop_on_back(..)`, `.on_back_press(..)`, `.on_dismiss(..)`; its children are its content.
+In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`, `.header(..)`, `.header_visible(..)`, `.header_transparent(..)`, `.header_shadow_visible(..)`, `.header_background_on_scroll(..)`, `.header_style_with(..)`, `.header_style(..)`, `.header_back_visible(..)`, `.header_left(..)`, `.header_right(..)`, `.header_title(..)`, `.header_large_title(..)`, `.header_back_title(..)`, `.header_right_items(..)`, `.animation(ScreenAnimation::Fade)`, `.status_bar(..)`, `.pop_on_swipe(..)`, `.pop_on_back(..)`, `.on_back_press(..)`, `.on_dismiss(..)`; its children are its content.
 
 | Prop | Type | Default | Description |
 |---|---|---|---|
@@ -238,6 +243,9 @@ In Rust, each prop below is a method of `nav_page()` in snake case: `.title(..)`
 | `title` | `string` | | iOS and Android: the system header's title. |
 | `headerVisible` | `boolean` | `true` | iOS and Android: the system header shows. |
 | `headerTransparent` | `boolean` | `false` | iOS and Android: the content extends under the header. |
+| `headerShadowVisible` | `boolean` | `true` | iOS: the hairline under the header. Set it to `false` for a bar without a line, as iOS 26's own. Android's header has none. |
+| `headerTitleAlign` | `"left" \| "center"` | `"left"` | Android: where the title sits in the header, at the start or centered between the items on either side. iOS: the system bar always centers the title and ignores this value. |
+| `headerBackgroundOnScroll` | `boolean` | `false` | iOS: with `headerTransparent`, the header stays clear while the content rests at its top and shows its background once the content scrolls under it, as UIKit's own bars. It follows the largest visible scroll view that starts at the top of the page. Ignored elsewhere. |
 | `headerStyle` | `{ backgroundColor?, color?, tintColor? }` | | iOS and Android: the header's background, the title's color (`color`) and the buttons' (`tintColor`). |
 | `headerClass` | `string` | | The same as classes: `bg-*`, `text-*` for the title, `tint-*` for the buttons; `headerStyle` wins over them. |
 | `headerBackVisible` | `boolean` | `true` | iOS and Android: the back button shows. |
@@ -319,6 +327,41 @@ nav_page()
 
 Header items are ordinary views, so they can be pressable and reactive:
 
+```tsx tabs
+function Compose() {
+  const text = signal("");
+  const cancel = () => (
+    <Text onPress={() => nav.pop()} style={{ fontSize: 17, color: "#0969da" }}>
+      Cancel
+    </Text>
+  );
+  const sendButton = () => (
+    <Text
+      onPress={() => send(text())}
+      style={{ fontSize: 17, fontWeight: "600", color: text() ? "#0969da" : "#8c959f" }}
+    >
+      Send
+    </Text>
+  );
+  return (
+    <NavPage
+      title="New message"
+      headerLeft={cancel()}
+      headerRight={sendButton()}
+      header={
+        <View class="h-12 flex-row items-center justify-between px-4">
+          {cancel()}
+          <Text style={{ fontSize: 17, fontWeight: "600" }}>New message</Text>
+          {sendButton()}
+        </View>
+      }
+    >
+      <Input multiline value={text()} onChange={({ value }) => text.set(value)} style={{ flex: 1, padding: 16, fontSize: 17 }} />
+    </NavPage>
+  );
+}
+```
+
 ```rust tabs
 fn compose(routes: Signal<Vec<Route>>) -> Screen {
     let draft = signal(String::new());
@@ -362,48 +405,7 @@ fn compose(routes: Signal<Vec<Route>>) -> Screen {
 }
 ```
 
-```tsx tabs
-function Compose() {
-  const text = signal("");
-  const cancel = () => (
-    <Text onPress={() => nav.pop()} style={{ fontSize: 17, color: "#0969da" }}>
-      Cancel
-    </Text>
-  );
-  const sendButton = () => (
-    <Text
-      onPress={() => send(text())}
-      style={{ fontSize: 17, fontWeight: "600", color: text() ? "#0969da" : "#8c959f" }}
-    >
-      Send
-    </Text>
-  );
-  return (
-    <NavPage
-      title="New message"
-      headerLeft={cancel()}
-      headerRight={sendButton()}
-      header={
-        <View class="h-12 flex-row items-center justify-between px-4">
-          {cancel()}
-          <Text style={{ fontSize: 17, fontWeight: "600" }}>New message</Text>
-          {sendButton()}
-        </View>
-      }
-    >
-      <Input multiline value={text()} onChange={({ value }) => text.set(value)} style={{ flex: 1, padding: 16, fontSize: 17 }} />
-    </NavPage>
-  );
-}
-```
-
 A colored system header (in Rust, `header_style_with` takes typed styles: `bg`, `text_color` and `tint_color`, the color of the header's buttons; theme colors follow the appearance):
-
-```rust tabs
-nav_page()
-    .title("Profile")
-    .header_style_with(|s| s.bg(rgb(0x1a7f37)).text_color(rgb(0xffffff)).tint_color(rgb(0xffffff)))
-```
 
 ```tsx tabs
 <NavPage title="Profile" headerStyle={{ backgroundColor: "#1a7f37", color: "#ffffff", tintColor: "#ffffff" }}>
@@ -411,7 +413,19 @@ nav_page()
 </NavPage>
 ```
 
+```rust tabs
+nav_page()
+    .title("Profile")
+    .header_style_with(|s| s.bg(rgb(0x1a7f37)).text_color(rgb(0xffffff)).tint_color(rgb(0xffffff)))
+```
+
 A page that shows no header still has the system bars around it; pad its content by the [safe area](../elements/safe-area.md) insets:
+
+```tsx tabs
+<NavPage headerVisible={false}>
+  <View class="flex-1 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+16px)] px-4">…</View>
+</NavPage>
+```
 
 ```rust tabs
 use nsh_base::nav_page;
@@ -421,12 +435,6 @@ nav_page()
     .child(view().flex_1().p_safe_area() /* … */)
 ```
 
-```tsx tabs
-<NavPage headerVisible={false}>
-  <View class="flex-1 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+16px)] px-4">…</View>
-</NavPage>
-```
-
 ### Safe areas under the header
 
 Inside a page, the `env(safe-area-inset-*)` variables and the page's insets (`Scope::insets` in Rust, `safeAreaInsets()` in TSX) are those below the system header, within the page. With a transparent header, the content starts at the top of the page and the top inset is the header's height, so padding by `env(safe-area-inset-top)` keeps text clear of it while a background image fills the whole page. With a large title, put a scroll view directly in the page so the title can collapse as it scrolls. On the desktops and the web, the content starts below the page's header slot.
@@ -434,6 +442,31 @@ Inside a page, the `env(safe-area-inset-*)` variables and the page's insets (`Sc
 ## Keeping the user on a page: popOnBack
 
 To ask before discarding unsaved changes, set `pop_on_back` (TSX `popOnBack`) to false while there is something to lose, handle the back press (`.on_back_press(..)`, TSX `onBackPress`), and pop once the user agrees:
+
+```tsx tabs
+import { signal } from "nsh";
+import { AlertDialog, NavPage, Input } from "nsh/base";
+
+function EditNote() {
+  const text = signal("");
+  const dirty = () => text().length > 0;
+  const confirm = async () => {
+    const { action } = await AlertDialog.show({
+      title: "Discard your changes?",
+      actions: [
+        { label: "Keep editing", role: "cancel", id: "keep" },
+        { label: "Discard", role: "destructive", id: "discard" },
+      ],
+    });
+    if (action === "discard") nav.pop();
+  };
+  return (
+    <NavPage title="Edit" popOnBack={!dirty()} onBackPress={() => dirty() && confirm()}>
+      <Input value={text()} onChange={({ value }) => text.set(value)} placeholder="A note" style={{ margin: 16, fontSize: 17 }} />
+    </NavPage>
+  );
+}
+```
 
 ```rust tabs
 use nsh_base::{alert_dialog, nav_page};
@@ -473,31 +506,6 @@ fn edit_note(routes: Signal<Vec<Route>>) -> Screen {
 }
 ```
 
-```tsx tabs
-import { signal } from "nsh";
-import { AlertDialog, NavPage, Input } from "nsh/base";
-
-function EditNote() {
-  const text = signal("");
-  const dirty = () => text().length > 0;
-  const confirm = async () => {
-    const { action } = await AlertDialog.show({
-      title: "Discard your changes?",
-      actions: [
-        { label: "Keep editing", role: "cancel", id: "keep" },
-        { label: "Discard", role: "destructive", id: "discard" },
-      ],
-    });
-    if (action === "discard") nav.pop();
-  };
-  return (
-    <NavPage title="Edit" popOnBack={!dirty()} onBackPress={() => dirty() && confirm()}>
-      <Input value={text()} onChange={({ value }) => text.set(value)} placeholder="A note" style={{ margin: 16, fontSize: 17 }} />
-    </NavPage>
-  );
-}
-```
-
 With `pop_on_back(false)` (`popOnBack={false}`), the page stays on every way back (the back buttons, Android's back button and gesture, the desktops' back keys, the browser's back button, the swipe), and the back press event tells you the user tried. Popping from code (removing the route, `nav.pop()`) pops as always.
 
 > [!IMPORTANT]
@@ -510,6 +518,34 @@ In Rust, an alert can also be taken back without the user, when what it asks abo
 ## Dialogs
 
 A dialog (`dialog()` of `nsh_base` in Rust, `Dialog` in TSX) presents content over everything else, in its own native window layer: a presented view controller on iOS, a dialog window on Android, a layer over the whole window on the desktops and the web. Its look is yours. In Rust, the dialog is presented while it is in the view (inside a `when`) and its children fill it: draw the backdrop and the popup as views. In TSX, `class` and `style` style the popup that holds its children, `backdropClass` or `backdropStyle` add a backdrop behind it, and `open` controls it:
+
+```tsx tabs
+import { signal, Text, View } from "nsh";
+import { Dialog } from "nsh/base";
+
+function Files() {
+  const open = signal(false);
+  return (
+    <View style={{ flex: 1 }}>
+      <View onPress={() => open.set(true)} style={{ padding: 16 }}>
+        <Text>Delete the file</Text>
+      </View>
+      <Dialog
+        open={open()}
+        animation="fade"
+        onOpenChange={(e) => open.set(e.open)}
+        backdropClass="bg-black/40"
+        class="m-auto w-80 gap-3 rounded-2xl bg-white p-5"
+      >
+        <Text style={{ fontSize: 20, fontWeight: "700" }}>Delete the file?</Text>
+        <View onPress={() => open.set(false)}>
+          <Text style={{ color: "#cf222e" }}>Delete</Text>
+        </View>
+      </Dialog>
+    </View>
+  );
+}
+```
 
 ```rust tabs
 use nsh_base::dialog;
@@ -556,37 +592,23 @@ pub fn files() -> impl IntoElement {
 }
 ```
 
-```tsx tabs
-import { signal, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
+Escape, Android's back button, a press on the backdrop (TSX's backdrop, a native sheet's in Rust) and a swipe down on a sheet close it natively (`close_on_escape`, `close_on_backdrop_press` and `close_on_swipe`, TSX `closeOnEscape`, `closeOnBackdropPress` and `closeOnSwipe`, each true by default). In Rust, `on_cancel` reports every attempt and `on_close` the close, so leave the dialog out of the view there; a backdrop your app draws closes it with its own press handler, as above. In TSX, `onOpenChange({ open: false, reason })` tells you, so set `open` to `false` there. On iOS, what the dialog shows can close it too, as the close button of a video's system controls does: that is reported as Escape is (`"cancel"`), so the dialog and its video go. To confirm first, set a flag to false and handle the cancel event (`on_cancel`, `onCancel`), which reports every attempt, then close the dialog yourself. On iOS, `.presentation(ModalPresentation::PageSheet)` or `FormSheet` (`presentation="pageSheet"` or `"formSheet"`) presents a sheet that keeps what is behind visible.
 
-function Files() {
-  const open = signal(false);
-  return (
-    <View style={{ flex: 1 }}>
-      <View onPress={() => open.set(true)} style={{ padding: 16 }}>
-        <Text>Delete the file</Text>
-      </View>
-      <Dialog
-        open={open()}
-        animation="fade"
-        onOpenChange={(e) => open.set(e.open)}
-        backdropClass="bg-black/40"
-        class="m-auto w-80 gap-3 rounded-2xl bg-white p-5"
-      >
-        <Text style={{ fontSize: 20, fontWeight: "700" }}>Delete the file?</Text>
-        <View onPress={() => open.set(false)}>
-          <Text style={{ color: "#cf222e" }}>Delete</Text>
-        </View>
-      </Dialog>
-    </View>
-  );
-}
+See [Dialog](../elements/dialog.md) for every prop. Inside a dialog, the `env(safe-area-inset-*)` variables and the insets are the dialog's own. For system dialogs (an alert with actions, an action sheet) use [`AlertDialog`](../modules/nsh-base.md#alertdialog) from `nsh_base` (TSX: `nsh/base`). A press can close a dialog or a sheet and show system UI (an alert, a picker, the share sheet) together, in either order: that UI stays, and on iOS the dialog goes once it closes, its close reported then.
+
+To ask for a short text, such as a new name, give the alert an `input`: iOS, Android, macOS and the web show the system's own text field in it, focused, and the result's `value` is its text. Return chooses the last `"default"` action, and `required` keeps every action but the cancel ones disabled while the field is empty. On Windows, Linux and in the terminal the alert shows without a field and `value` is `null`, so draw your own `Dialog` there.
+
+```tsx
+const { action, value } = await AlertDialog.show({
+  title: "Rename",
+  input: { defaultValue: name(), placeholder: "Name", selectTextOnFocus: true, required: true },
+  actions: [
+    { label: "Cancel", role: "cancel", id: "cancel" },
+    { label: "Rename", id: "rename" },
+  ],
+});
+if (action === "rename" && value !== null) name.set(value);
 ```
-
-Escape, Android's back button, a press on the backdrop (TSX's backdrop, a native sheet's in Rust) and a swipe down on a sheet close it natively (`close_on_escape`, `close_on_backdrop_press` and `close_on_swipe`, TSX `closeOnEscape`, `closeOnBackdropPress` and `closeOnSwipe`, each true by default). In Rust, `on_cancel` reports every attempt and `on_close` the close, so leave the dialog out of the view there; a backdrop your app draws closes it with its own press handler, as above. In TSX, `onOpenChange({ open: false, reason })` tells you, so set `open` to `false` there. To confirm first, set a flag to false and handle the cancel event (`on_cancel`, `onCancel`), which reports every attempt, then close the dialog yourself. On iOS, `.presentation(ModalPresentation::PageSheet)` or `FormSheet` (`presentation="pageSheet"` or `"formSheet"`) presents a sheet that keeps what is behind visible.
-
-See [Dialog](../elements/dialog.md) for every prop. Inside a dialog, the `env(safe-area-inset-*)` variables and the insets are the dialog's own. For system dialogs (an alert with actions, an action sheet) use [`AlertDialog`](../modules/nsh-base.md#alertdialog) from `nsh_base` (TSX: `nsh/base`).
 
 ## The Android back button
 
@@ -600,25 +622,6 @@ On Android, the back button (or gesture) is handled in this order:
 A listener returns `true` when it handled the press, which keeps the stack from popping. While a listener is registered,
 Android's back gesture does not preview the pop (the app answers only once the gesture ends), so add listeners only
 while they may take the press:
-
-```rust tabs
-use nsh_core::prelude::*;
-
-pub fn editor() -> impl IntoElement {
-    let selecting = signal(false);
-    // Listening only while selecting: otherwise the stack pops, with the gesture's preview.
-    effect(move || {
-        if selecting.get() {
-            on_back_press(move || {
-                selecting.set(false);
-                true
-            });
-        }
-    });
-    // …
-    view()
-}
-```
 
 ```tsx tabs
 import { effect, signal } from "nsh";
@@ -639,8 +642,88 @@ function Editor() {
 }
 ```
 
+```rust tabs
+use nsh_core::prelude::*;
+
+pub fn editor() -> impl IntoElement {
+    let selecting = signal(false);
+    // Listening only while selecting: otherwise the stack pops, with the gesture's preview.
+    effect(move || {
+        if selecting.get() {
+            on_back_press(move || {
+                selecting.set(false);
+                true
+            });
+        }
+    });
+    // …
+    view()
+}
+```
+
 A listener made in an effect lasts until the effect runs again or its component goes; in TSX, the function
 `BackHandler.on` returns also stops it. In TSX, `BackHandler.exitApp()` leaves the app; `nsh/mobile` can be imported on iOS too, where `BackHandler`'s calls return at once, so the same code runs on both platforms. See [Platform-specific code](./platform-specific.md).
+
+### Following the back gesture
+
+On Android 14 and later the back gesture reports its progress while the finger moves (predictive back). A view your
+app moves itself, such as a drawer or a sheet, can follow it: `on_back_progress` in Rust,
+`BackHandler.on("progress", listener)` in TSX. Each step has a `phase` (`start`, `move`, `end`, `cancel`), the
+`progress` from 0 to 1, and the `edge` the swipe started at (`left` or `right`). After `end` the press follows and
+your back listeners hear it as above; after `cancel` put the view back. While a progress listener is registered, the
+stacks leave the gesture to your app and do not preview their pop; a gesture a dialog takes is not reported. As with
+back listeners, listen only while the view is open:
+
+```tsx tabs
+import { createAnimatedValue, effect, type Signal } from "nsh";
+import { BackHandler } from "nsh/mobile";
+
+const WIDTH = 280;
+
+function Drawer({ open }: { open: Signal<boolean> }) {
+  const x = createAnimatedValue(0);
+  // Listening only while open: the press closes it, the steps move it.
+  effect(() => {
+    if (open()) {
+      BackHandler.on("press", () => {
+        open.set(false);
+        return true;
+      });
+      BackHandler.on("progress", (e) => {
+        if (e.phase === "start" || e.phase === "move") x.set(-WIDTH * e.progress);
+        else if (e.phase === "cancel") x.spring(0);
+      });
+    }
+  });
+  // …
+}
+```
+
+```rust tabs
+use nsh_core::prelude::*;
+
+const WIDTH: f32 = 280.0;
+
+pub fn drawer(open: Signal<bool>) -> impl IntoElement {
+    let x = animated_value(0.0);
+    // Listening only while open: the press closes it, the steps move it.
+    effect(move || {
+        if open.get() {
+            on_back_press(move || {
+                open.set(false);
+                true
+            });
+            on_back_progress(move |e: &BackProgressEvent| match e.phase {
+                BackPhase::Start | BackPhase::Move => x.set(-WIDTH * e.progress.0),
+                BackPhase::Cancel => drop(x.spring(0.0, Spring::default())),
+                _ => {}
+            });
+        }
+    });
+    // …
+    view().w(px(WIDTH)).bind_translate_x(&x)
+}
+```
 
 ## Tabs and other layouts
 

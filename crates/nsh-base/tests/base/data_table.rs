@@ -14,7 +14,6 @@ use nsh_base::{
 };
 use nsh_core::{
     Command, MountItem, NodeId, Size,
-    element::Root,
     platform::{Environment, Idiom, Os},
     prelude::*,
 };
@@ -24,7 +23,7 @@ use nsh_testing::Headless;
 fn start<C: Component<Props = ()>>() -> Headless {
     let config = EngineConfig {
         viewport: Size::new(px(600.0), px(300.0)),
-        ..EngineConfig::new(Root::of::<C>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<C>())
     };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();
@@ -66,6 +65,55 @@ fn rows_made_in_rust_show_their_cells() {
     }
 }
 
+/// [`Quotes`] in a page that `id:toggle` hides with `display: none` and
+/// shows again, as an app keeps a visited page alive.
+#[component]
+fn HiddenPage() -> impl IntoElement {
+    let shown = signal(true);
+    view()
+        .child(
+            view()
+                .test_id("toggle")
+                .h(px(20.0))
+                .on_press(move || shown.update(|s| *s = !*s))
+                .child(text("Toggle")),
+        )
+        .child(
+            view()
+                .style_when(move || !shown.get(), |s| s.hidden())
+                .child(quotes()),
+        )
+}
+
+#[test]
+fn a_hidden_table_keeps_its_rows() {
+    let mut app = start::<HiddenPage>();
+    app.wait_for("AAPL").unwrap();
+    let seen: Arc<Mutex<Vec<MountItem>>> = Arc::default();
+    let into = seen.clone();
+    app.observe(move |_, batch| into.lock().unwrap().extend(batch.items.iter().cloned()));
+    // Hidden, its rows have no room; shown, they are where they were. Their
+    // texts are never let go of nor made again.
+    for _ in 0..2 {
+        app.press("id:toggle").unwrap();
+        app.settle();
+        let items = std::mem::take(&mut *seen.lock().unwrap());
+        let texts: Vec<_> = items
+            .iter()
+            .filter_map(|i| match i {
+                MountItem::Text { text, .. } => Some(text.text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().all(|t| !t.is_empty()), "{texts:?}");
+        assert!(
+            !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
+            "a view was made"
+        );
+    }
+    app.wait_for("AAPL").unwrap();
+}
+
 /// The table of [`Quotes`] beside a lone resize handle (`id:lone` inside),
 /// in a terminal.
 #[component]
@@ -89,7 +137,7 @@ fn a_terminals_column_handles_are_no_stops_of_tab() {
             idiom: Idiom::Terminal,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<Handles>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<Handles>())
     };
     let mut app = Headless::start(config).unwrap();
     // Each view's parent, test id and `focusable`.
@@ -175,7 +223,7 @@ fn a_terminals_titles_show_their_sort_in_one_glyph_and_no_lines_between() {
             cell: Some(Size::new(px(8.0), px(16.0))),
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<Sorted>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<Sorted>())
     };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();
@@ -240,7 +288,7 @@ fn tab_out_on(idiom: Idiom) -> Headless {
             idiom,
             ..Environment::default()
         },
-        ..EngineConfig::new(Root::of::<TabOut>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<TabOut>())
     };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();
@@ -266,6 +314,52 @@ fn a_desktops_tab_moves_the_chosen_cell_to_the_next_column() {
     let mut app = tab_out_on(Idiom::Desktop);
     app.press_key("tab").unwrap();
     app.wait_for("Chosen Some(0):Some(1) next false").unwrap();
+}
+
+/// [`Quotes`] whose rows activate on Enter / Return: the activated row is
+/// written under the table.
+#[component]
+fn Activate() -> impl IntoElement {
+    let rows = DataTableRows::new(2)
+        .texts("symbol", ["AAPL", "MSFT"])
+        .numbers("last", [231.5, 412.0]);
+    let activated = signal(String::from("none"));
+    view()
+        .child(
+            data_table()
+                .h(px(120.0))
+                .cell_selectable(true)
+                .columns(vec![column("symbol"), column("last")])
+                .data(rows)
+                .on_row_activate(move |row: &u32| activated.set(row.to_string())),
+        )
+        .child(text(move || format!("Activated {}", activated.get())))
+}
+
+#[test]
+fn enter_activates_the_focused_row() {
+    let viewport = Size::new(px(600.0), px(300.0));
+    let config = EngineConfig {
+        viewport,
+        environment: Environment {
+            window: viewport,
+            os: Os::Linux,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        },
+        ..EngineConfig::new(nsh_testing::windowed_root::<Activate>())
+    };
+    let mut app = Headless::start(config).unwrap();
+    app.first_render().unwrap();
+    // A press on a cell chooses it and gives the table the keyboard.
+    app.press("text:AAPL").unwrap();
+    // Enter / Return activates the row under the selection.
+    app.press_key("enter").unwrap();
+    app.wait_for("Activated 0").unwrap();
+    // An arrow moves the selection; Enter activates the row it moved to.
+    app.press_key("down").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("Activated 1").unwrap();
 }
 
 /// A huge table whose visible row is reported without loading row data.
@@ -298,7 +392,7 @@ fn web_desktop_wheel_offsets_are_not_amplified_by_the_table_extent() {
             window: viewport,
             ..Default::default()
         },
-        ..EngineConfig::new(Root::of::<HugeWebTable>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<HugeWebTable>())
     };
     let mut app = Headless::start(config).unwrap();
     let vertical = Arc::new(Mutex::new(None));
@@ -384,7 +478,7 @@ fn touch_reverse_scroll_after_settling_near_top_stays_one_to_one() {
             pixel_ratio: 3.0,
             ..Default::default()
         },
-        ..EngineConfig::new(Root::of::<HugeWebTable>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<HugeWebTable>())
     };
     let mut app = Headless::start(config).unwrap();
     #[derive(Default)]
@@ -458,7 +552,7 @@ fn web_scaled_scrollbar_does_not_follow_the_hit_layers_recenter() {
             window: viewport,
             ..Default::default()
         },
-        ..EngineConfig::new(Root::of::<HugeWebTable>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<HugeWebTable>())
     };
     let mut app = Headless::start(config).unwrap();
     let vertical = Arc::new(Mutex::new(Vec::new()));
@@ -604,7 +698,7 @@ fn the_horizontal_bar_spans_the_scrolling_columns_only() {
             window: viewport,
             ..Default::default()
         },
-        ..EngineConfig::new(Root::of::<WideFixed>())
+        ..EngineConfig::new(nsh_testing::windowed_root::<WideFixed>())
     };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();

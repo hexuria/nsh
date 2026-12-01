@@ -229,7 +229,13 @@ pub(crate) fn render(dt: Dt) -> impl IntoElement {
         view()
             .absolute()
             .inset_0()
-            .on_layout(move |b: &Bounds<Points>| layout.viewport.set(b.size))
+            // Under `display: none` it has no area, which is no viewport to
+            // empty the rows by: they stay until it shows again.
+            .on_layout(move |b: &Bounds<Points>| {
+                if has_area(b) {
+                    layout.viewport.set(b.size);
+                }
+            })
             .child(
                 when(
                     move || custom_cell.get(),
@@ -304,11 +310,16 @@ fn hit_layer(dt: Dt, lead: Lead) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_stretch()
+                // No shorter than the viewport: the room below the last row
+                // (all of the body, of a table with no rows) is the
+                // horizontal scroll view's too, so a wheel or a pan there
+                // moves the columns.
+                .min_h(relative(1.0))
                 .h(move || Length::from(px(height_dt.geo().y.extent() as f32)))
                 .on_layout({
                     let dt = dt.clone();
                     move |b: &Bounds<Points>| {
-                        if dt.rows_width.get_untracked() != Some(b.size.width) {
+                        if has_area(b) && dt.rows_width.get_untracked() != Some(b.size.width) {
                             dt.rows_width.set(Some(b.size.width));
                         }
                     }
@@ -350,6 +361,7 @@ fn hit_layer(dt: Dt, lead: Lead) -> impl IntoElement {
                                 .relative()
                                 .min_w(relative(1.0))
                                 .w(move || Length::from(px(content_width(&width_dt))))
+                                .min_h(relative(1.0))
                                 .h(move || Length::from(px(strip_dt.geo().y.extent() as f32)))
                                 .on(EventKind::Press, move |p: &EventPayload| {
                                     if let EventPayload::Press(e) = p {
@@ -1659,6 +1671,15 @@ fn title_content(
                 .number_of_lines(1)
                 .flex_1()
                 .min_w(px(0.0))
+                // A terminal has no header band to set the titles apart:
+                // bold does, as a TUI table's header is.
+                .map(|t| {
+                    if crate::terminal::is_terminal() {
+                        t.font_weight(FontWeight::BOLD)
+                    } else {
+                        t
+                    }
+                })
                 .map(move |t| match align {
                     DataTableAlign::Start => t.text_left(),
                     DataTableAlign::Center => t.text_center(),
@@ -1905,6 +1926,7 @@ fn overlays(dt: Dt) -> impl IntoElement {
     let props = dt.props;
     let empty_dt = dt.clone();
     let top_dt = dt.clone();
+    let wheel_dt = dt.clone();
     let is_empty = move || empty_dt.row_count() == 0 && !empty_dt.props.loading.get();
     let loading = move || props.loading.get();
     view()
@@ -1921,7 +1943,29 @@ fn overlays(dt: Dt) -> impl IntoElement {
                     .inset_0()
                     .flex_col()
                     .items_center()
-                    .justify_center(),
+                    .justify_center()
+                    // Only what the app put in it takes the pointer: a wheel
+                    // or a pan on the room around it is the hit layer's,
+                    // which scrolls the columns.
+                    .pointer_events(PointerEvents::BoxNone)
+                    // What the app put in it lies over the hit layer, not
+                    // in it: a wheel there moves the columns from here.
+                    .on_wheel({
+                        let dt = wheel_dt.clone();
+                        move |e: &nsh_core::WheelEvent| {
+                            let g = untracked(|| dt.geo());
+                            let delta = e.delta.points(px(g.row_height));
+                            let max = (g.x.extent() - g.x.viewport).max(0.0) as f32;
+                            let x = (dt.scroll_x.get_untracked().0 + delta.x.0).clamp(0.0, max);
+                            dt.hscroll.scroll_to(
+                                Point {
+                                    x: px(x),
+                                    y: Points::ZERO,
+                                },
+                                false,
+                            );
+                        }
+                    }),
                 props,
                 DataTablePart::Empty,
             )
@@ -1941,4 +1985,10 @@ fn overlays(dt: Dt) -> impl IntoElement {
 fn on_pixel(points: f64) -> Length {
     let ratio = f64::from(nsh_core::element::pixel_ratio().max(f32::MIN_POSITIVE));
     Length::from(px(((points * ratio).round() / ratio) as f32))
+}
+
+/// Whether a view's layout has room for anything: `display: none` around
+/// it leaves it none.
+fn has_area(b: &Bounds<Points>) -> bool {
+    b.size.width > Points::ZERO && b.size.height > Points::ZERO
 }

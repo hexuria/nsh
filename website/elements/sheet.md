@@ -11,6 +11,29 @@ A sheet is a panel at an edge of the screen over a backdrop that covers the rest
 drawer. A press on the backdrop, Escape, the Android back button and VoiceOver's escape gesture close it. It shows on top of everything in its
 window, the same on every device, and draws nothing of its own: the panel and the backdrop are the app's.
 
+```tsx tabs
+import { signal, Text, View } from "nsh";
+import { Sheet } from "nsh/base";
+
+function Filters() {
+  const open = signal(false);
+  return (
+    <>
+      <View onPress={() => open.set(true)}><Text>Filters</Text></View>
+      <Sheet
+        open={open()}
+        onOpenChange={(e) => open.set(e.open)}
+        popupClass="gap-3 rounded-t-2xl bg-white p-6"
+        backdropClass="bg-black/40"
+      >
+        <Text class="font-semibold">Filters</Text>
+        <View onPress={() => open.set(false)}><Text>Done</Text></View>
+      </Sheet>
+    </>
+  );
+}
+```
+
 ```rust tabs
 use nsh_base::{SheetEvent, sheet};
 use nsh_core::prelude::*;
@@ -32,29 +55,6 @@ fn filters(open: Signal<bool>) -> impl IntoElement {
                 .child(text("Filters").font_weight(FontWeight::SEMIBOLD))
                 .child(view().on_press(move || open.set(false)).child(text("Done"))),
         )
-}
-```
-
-```tsx tabs
-import { signal, Text, View } from "nsh";
-import { Sheet } from "nsh/base";
-
-function Filters() {
-  const open = signal(false);
-  return (
-    <>
-      <View onPress={() => open.set(true)}><Text>Filters</Text></View>
-      <Sheet
-        open={open()}
-        onOpenChange={(e) => open.set(e.open)}
-        popupClass="gap-3 rounded-t-2xl bg-white p-6"
-        backdropClass="bg-black/40"
-      >
-        <Text class="font-semibold">Filters</Text>
-        <View onPress={() => open.set(false)}><Text>Done</Text></View>
-      </Sheet>
-    </>
-  );
 }
 ```
 
@@ -144,6 +144,8 @@ once the keyboard goes. The raise leaves the detent the app reads as it is, and 
 detent meanwhile.
 
 ## The software keyboard
+
+On native Android, the Sheet's modal window already excludes the whole IME. The sheet or drawer restores only the part shared with the bottom safe area, so its existing safe-area padding sits behind the keyboard; it does not apply a second keyboard lift. Its title and close button stay on screen and its content ends above the keyboard as on the other platforms, which move the panel within the full-height presentation. This offset belongs to the Sheet's modal root; other popups keep their own presentation and keyboard handling.
 
 While the software keyboard is up, a panel that reaches the bottom of the screen (a bottom sheet, a drawer at the left
 or right) ends at the keyboard's top instead of the screen's bottom, and moves with the keyboard as it comes and goes,

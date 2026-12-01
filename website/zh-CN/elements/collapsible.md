@@ -11,6 +11,40 @@ Collapsible 是内容可展开和收起的区域：摘要下面的详情、“�
 `content`。`open` 和切换它的触发控件（子元素之一）由应用持有，外观也由应用决定：`Collapsible` 没有自己的触发控件、箭头或文字。设置 `reveal`
 后，内容带动效展开和收起：它所在区域的高度从零弹到内容自身的高度再弹回，collapsible 之后的内容随之移动。
 
+```tsx tabs
+import { mount, signal, Text, View } from "nsh";
+import { Collapsible } from "nsh/base";
+import { Window } from "nsh/desktop";
+
+function App() {
+  const open = signal(false);
+  return (
+    <Collapsible
+      open={open()}
+      reveal
+      class="gap-2"
+      content={<Text class="text-muted-foreground">Photos 120 GB · Apps 54 GB · System 38 GB</Text>}
+    >
+      <View
+        role="button"
+        accessibilityState={{ expanded: open() }}
+        onPress={() => open.set(!open())}
+        class="flex-row items-center justify-between active:opacity-70"
+      >
+        <Text class="font-medium">Storage</Text>
+        <Text class={`transition-transform ${open() ? "rotate-90" : ""}`}>›</Text>
+      </View>
+    </Collapsible>
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <App />
+  </Window>
+));
+```
+
 ```rust tabs
 use nsh_base::{collapsible, theme};
 use nsh_core::{AccessibilityState, prelude::*};
@@ -39,35 +73,6 @@ fn storage() -> impl IntoElement {
         )
         .content(text("Photos 120 GB · Apps 54 GB · System 38 GB").text_color(move || theme().muted_foreground))
 }
-```
-
-```tsx tabs
-import { mount, signal, Text, View } from "nsh";
-import { Collapsible } from "nsh/base";
-
-function App() {
-  const open = signal(false);
-  return (
-    <Collapsible
-      open={open()}
-      reveal
-      class="gap-2"
-      content={<Text class="text-muted-foreground">Photos 120 GB · Apps 54 GB · System 38 GB</Text>}
-    >
-      <View
-        role="button"
-        accessibilityState={{ expanded: open() }}
-        onPress={() => open.set(!open())}
-        class="flex-row items-center justify-between active:opacity-70"
-      >
-        <Text class="font-medium">Storage</Text>
-        <Text class={`transition-transform ${open() ? "rotate-90" : ""}`}>›</Text>
-      </View>
-    </Collapsible>
-  );
-}
-
-mount(App);
 ```
 
 `Collapsible` 来自 [`nsh/base`](../modules/nsh-base.md)，在 Rust 里是 `nsh-base` crate。值由应用持有：触发控件切换 `open`，

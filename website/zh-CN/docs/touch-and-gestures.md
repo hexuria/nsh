@@ -16,6 +16,34 @@ NSH 的触摸处理分三个层次。**按压**（Rust 中的 `.on_press`、TSX 
 
 所有元素都接受按压事件，不需要单独的 "touchable" 组件。把 `.on_press` / `onPress` 加在视图、文本、图片或任何其他元素上即可。
 
+```tsx tabs
+import { mount, signal, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
+
+function App() {
+  const count = signal(0);
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <View
+        onPress={() => count.update((n) => n + 1)}
+        onLongPress={() => count.set(0)}
+        activeStyle={{ opacity: 0.6 }}
+        role="button"
+        style={{ paddingHorizontal: 20, paddingVertical: 12, borderRadius: 10, backgroundColor: "#0969da" }}
+      >
+        <Text style={{ color: "#ffffff", fontWeight: "600" }}>Pressed {count()} times</Text>
+      </View>
+    </View>
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <App />
+  </Window>
+));
+```
+
 ```rust tabs
 use nsh_core::prelude::*;
 
@@ -39,29 +67,6 @@ fn App() -> impl IntoElement {
             ),
     )
 }
-```
-
-```tsx tabs
-import { mount, signal, Text, View } from "nsh";
-
-function App() {
-  const count = signal(0);
-  return (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-      <View
-        onPress={() => count.update((n) => n + 1)}
-        onLongPress={() => count.set(0)}
-        activeStyle={{ opacity: 0.6 }}
-        role="button"
-        style={{ paddingHorizontal: 20, paddingVertical: 12, borderRadius: 10, backgroundColor: "#0969da" }}
-      >
-        <Text style={{ color: "#ffffff", fontWeight: "600" }}>Pressed {count()} times</Text>
-      </View>
-    </View>
-  );
-}
-
-mount(App);
 ```
 
 | Rust | TSX | 默认值 | 说明 |
@@ -91,12 +96,26 @@ mount(App);
 | `.active(\|s\| ..)` | `activeStyle` | `active:` | 按下时。 |
 | `.hover(\|s\| ..)` | `hoverStyle` | `hover:` | 指针悬停在上面时（桌面、iPad 指针、浏览器）。 |
 | `.focus(\|s\| ..)` | `focusStyle` | `focus:` | 获得焦点时。 |
-| `.focus_visible(\|s\| ..)` | `focusVisibleStyle` | `focus-visible:` | 获得焦点并显示焦点时：键盘把焦点移到了这里（按压或轻点给出的焦点不显示）。 |
+| `.focus_visible(\|s\| ..)` | `focusVisibleStyle` | `focus-visible:` | 获得焦点并显示焦点时：键盘把焦点移到了这里（在 macOS 和 iOS 上按压或轻点不把焦点交给控件；在其他平台上以及对接收按键的视图，按压给出的焦点不显示）。 |
 | `.focus_within(\|s\| ..)` | `focusWithinStyle` | `focus-within:` | 自身或内部的视图获得焦点时：包住正在编辑的输入框的外框。 |
 | `.disabled_style(\|s\| ..)` | `disabledStyle` | `disabled:` | 禁用时。 |
 | `.ripple(Ripple { .. })` | `android={{ ripple }}` | | Android 的 Material 水波纹（`color`、`borderless`、`radius`、`foreground`），叠加在这些样式之上。 |
 
 状态样式叠加在视图自身的样式之上。后面的状态优先（hover、focus、active），禁用样式优先于所有状态，视图禁用时其他状态样式不生效。
+
+```tsx tabs
+<View onPress={open} activeStyle={{ opacity: 0.5 }}>…</View>
+
+<View onPress={open} activeStyle={{ backgroundColor: "#ddf4ff" }} style={{ padding: 16 }}>…</View>
+
+<View
+  onPress={open}
+  activeStyle={{ opacity: 0.6 }}
+  android={{ ripple: { color: "rgba(9,105,218,0.3)" } }}
+>
+  …
+</View>
+```
 
 ```rust tabs
 use nsh_core::{Ripple, prelude::*};
@@ -114,23 +133,18 @@ view()
     })
 ```
 
-```tsx tabs
-<View onPress={open} activeStyle={{ opacity: 0.5 }}>…</View>
-
-<View onPress={open} activeStyle={{ backgroundColor: "#ddf4ff" }} style={{ padding: 16 }}>…</View>
-
-<View
-  onPress={open}
-  activeStyle={{ opacity: 0.6 }}
-  android={{ ripple: { color: "rgba(9,105,218,0.3)" } }}
->
-  …
-</View>
-```
-
 无边界水波纹会扩散到视图之外，适合图标按钮：`Ripple { borderless: true, radius: Some(px(24.0)), .. }`、`android={{ ripple: { borderless: true, radius: 24 } }}`。见[平台特定代码](./platform-specific.md)。
 
 加上过渡（`.transition()`、`transition` 类）后，状态变化会有动画。`.group()`（`group` 类）让视图成为一个组，`.group_active(..)`（`group-active:`）在它被按下时给子元素设置样式：
+
+```tsx tabs
+<View
+  onPress={save}
+  class="group rounded-xl bg-emerald-600 p-4 transition active:scale-95 active:bg-emerald-800"
+>
+  <Text class="font-semibold text-white group-active:opacity-85">Save</Text>
+</View>
+```
 
 ```rust tabs
 view()
@@ -149,18 +163,14 @@ view()
     )
 ```
 
-```tsx tabs
-<View
-  onPress={save}
-  class="group rounded-xl bg-emerald-600 p-4 transition active:scale-95 active:bg-emerald-800"
->
-  <Text class="font-semibold text-white group-active:opacity-85">Save</Text>
-</View>
-```
-
 ## 点击区域：hitSlop
 
 点击区域扩展（`.hit_slop(..)`、`hitSlop`）把接收触摸的区域扩展到视图边界之外，而不改变布局。适合关闭按钮、开关之类的小目标。
+
+```tsx tabs
+<View hitSlop={12} onPress={close} style={{ width: 20, height: 20 }}>…</View>
+<View hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }} onPress={next}>…</View>
+```
 
 ```rust tabs
 view().hit_slop(EdgeInsets::all(px(12.0))).on_press(close).size(px(20.0))
@@ -168,11 +178,6 @@ view().hit_slop(EdgeInsets::all(px(12.0))).on_press(close).size(px(20.0))
 view()
     .hit_slop(EdgeInsets { top: px(10.0), bottom: px(10.0), left: px(4.0), right: px(4.0) })
     .on_press(next)
-```
-
-```tsx tabs
-<View hitSlop={12} onPress={close} style={{ width: 20, height: 20 }}>…</View>
-<View hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }} onPress={next}>…</View>
 ```
 
 | Rust | TSX | 说明 |
@@ -200,6 +205,18 @@ view()
 
 典型用法：不能挡住下层内容的覆盖层（none）；全屏容器的空白处要把触摸让给后面的内容、而其中的按钮仍然可用（box-none）；手指落在子视图上时也要由整行接收按压（box-only）。
 
+```tsx tabs
+<View style={{ flex: 1 }}>
+  <Map />
+  {/* 浮动工具栏：空白区域把触摸交给地图。 */}
+  <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "flex-end", padding: 16 }}>
+    <View onPress={locate} style={{ alignSelf: "flex-end", padding: 12, borderRadius: 24, backgroundColor: "#ffffff" }}>
+      <Text>Locate</Text>
+    </View>
+  </View>
+</View>
+```
+
 ```rust tabs
 view().flex_1().child(map()).child(
     // 浮动工具栏：空白区域把触摸交给地图。
@@ -221,23 +238,41 @@ view().flex_1().child(map()).child(
 )
 ```
 
-```tsx tabs
-<View style={{ flex: 1 }}>
-  <Map />
-  {/* 浮动工具栏：空白区域把触摸交给地图。 */}
-  <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "flex-end", padding: 16 }}>
-    <View onPress={locate} style={{ alignSelf: "flex-end", padding: 12, borderRadius: 24, backgroundColor: "#ffffff" }}>
-      <Text>Locate</Text>
-    </View>
-  </View>
-</View>
-```
-
 `"none"` 与 CSS 的 `pointer-events` 一样会继承：其中设置了 `"auto"` 的视图会重新接收触摸。`"box-none"` 和 `"box-only"` 只作用于设置它们的视图。Tailwind 类 `pointer-events-none` 和 `pointer-events-auto` 分别设置 `"none"` 和 `"auto"`；作为样式键，`pointerEvents` 也能用在状态样式（`activeStyle` 等）和变体中。
 
 ## 原生手势：拖动、捏合与旋转
 
 要让拖动、捏合和旋转移动屏幕上的东西，就把[动画值](./animation.md#动画值)绑定到手势上。平台的手势识别器在 UI 线程上写入这些值，绑定了它们的视图在同一帧移动；你的代码只在手势开始和结束时得到通知。
+
+```tsx tabs
+import { mount, View } from "nsh";
+import { createAnimatedValue } from "nsh";
+import { Window } from "nsh/desktop";
+
+function App() {
+  const x = createAnimatedValue(0);
+  const y = createAnimatedValue(0);
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <View
+        pan={{ x, y }}
+        onPanEnd={(e) => {
+          // 以松手时的速度弹回原位。
+          x.spring(0, { velocity: e.velocity.x });
+          y.spring(0, { velocity: e.velocity.y });
+        }}
+        style={{ width: 120, height: 120, borderRadius: 24, backgroundColor: "#8250df", translate: [x, y] }}
+      />
+    </View>
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <App />
+  </Window>
+));
+```
 
 ```rust tabs
 use nsh_core::prelude::*;
@@ -264,31 +299,6 @@ fn App() -> impl IntoElement {
 }
 ```
 
-```tsx tabs
-import { mount, View } from "nsh";
-import { createAnimatedValue } from "nsh";
-
-function App() {
-  const x = createAnimatedValue(0);
-  const y = createAnimatedValue(0);
-  return (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-      <View
-        pan={{ x, y }}
-        onPanEnd={(e) => {
-          // 以松手时的速度弹回原位。
-          x.spring(0, { velocity: e.velocity.x });
-          y.spring(0, { velocity: e.velocity.y });
-        }}
-        style={{ width: 120, height: 120, borderRadius: 24, backgroundColor: "#8250df", translate: [x, y] }}
-      />
-    </View>
-  );
-}
-
-mount(App);
-```
-
 | Rust | TSX | 说明 |
 |---|---|---|
 | `.pan_values(Some(&x), Some(&y))` | `pan={{ x?, y? }}` | 单指拖动驱动这些值，单位为点。 |
@@ -298,7 +308,7 @@ mount(App);
 | `.on_pinch_start` / `.on_pinch_end` | `onPinchStart` / `onPinchEnd` | 捏合开始 / 结束：缩放倍数和速度（`GestureEvent`）。 |
 | `.on_rotation_start` / `.on_rotation_end` | `onRotationStart` / `onRotationEnd` | 旋转开始 / 结束：角度（Rust 中为 `GestureEvent<Radians>`）和速度。 |
 
-拖动事件包含位移（`translation`，一个 `Point`：自开始以来移动的点数）、速度（`velocity_x` / `velocity_y`；TSX：`velocity`，一个 `Point`：每**秒**的点数）以及此刻所绑定的值（`value_x` / `value_y`；TSX：`value`，`{ x?, y? }`，含 `pan` 绑定的轴）。
+拖动事件包含拖动开始的位置（`origin`，一个 `Point`，以 surface 的点为单位，与触摸的 page 位置相同；开始和结束时一样）、位移（`translation`，一个 `Point`：自开始以来移动的点数）、速度（`velocity_x` / `velocity_y`；TSX：`velocity`，一个 `Point`：每**秒**的点数）以及此刻所绑定的值（`value_x` / `value_y`；TSX：`value`，`{ x?, y? }`，含 `pan` 绑定的轴）。
 
 原生端替你做了这些事：
 
@@ -308,18 +318,6 @@ mount(App);
 - **用松手速度做物理效果。** 拖动结束时的速度可以直接作为弹簧或衰减的速度；绑定的值用来挑选吸附点。
 
 视图挂着拖动回调或 `pan` 值时就可以拖动，所以在表达式里写条件就能开关它的拖动：`onPanEnd={zoomed() ? undefined : close}` 在 `zoomed()` 为真时把拖动交给里面的内容。条件要写在表达式里：只写一个名字（`onPanEnd={handler}`）只设置一次（[哪些会重新运行](./jsx-and-components.md#哪些会重新运行)）。
-
-```rust tabs
-// 吸附到左边或右边的卡片。
-view()
-    .pan_values(Some(&x), None)
-    .on_pan_end(move |e: &PanEvent| {
-        let projected = e.value_x.unwrap_or(0.0) + e.velocity_x * 0.2;
-        let to = if projected > 0.0 { 140.0 } else { -140.0 };
-        x.spring(to, Spring { velocity: Some(e.velocity_x), ..Spring::default() });
-    })
-    .bind_translate_x(&x)
-```
 
 ```tsx tabs
 // 吸附到左边或右边的卡片。
@@ -331,6 +329,18 @@ view()
   }}
   style={{ translate: [x, 0] }}
 />
+```
+
+```rust tabs
+// 吸附到左边或右边的卡片。
+view()
+    .pan_values(Some(&x), None)
+    .on_pan_end(move |e: &PanEvent| {
+        let projected = e.value_x.unwrap_or(0.0) + e.velocity_x * 0.2;
+        let to = if projected > 0.0 { 140.0 } else { -140.0 };
+        x.spring(to, Spring { velocity: Some(e.velocity_x), ..Spring::default() });
+    })
+    .bind_translate_x(&x)
 ```
 
 > [!TIP]
@@ -365,6 +375,14 @@ view()
 | `nativeEvent` | 事件本身，因此 `e.nativeEvent.locationX` 也可用。 |
 | `stopPropagation()` | 外层视图不再收到这次触摸事件。 |
 
+```tsx tabs
+<View
+  onTouchStart={(e) => console.log("down", e.locationX, e.locationY, e.touches.length)}
+  onTouchMove={(e) => console.log("move", e.pageX, e.pageY)}
+  onTouchEnd={() => console.log("up")}
+/>
+```
+
 ```rust tabs
 use nsh_core::{TouchPhase, element::{TouchEvent}, prelude::*};
 
@@ -378,17 +396,24 @@ view().on_touch(|e: &TouchEvent| {
 })
 ```
 
-```tsx tabs
-<View
-  onTouchStart={(e) => console.log("down", e.locationX, e.locationY, e.touches.length)}
-  onTouchMove={(e) => console.log("move", e.pageX, e.pageY)}
-  onTouchEnd={() => console.log("up")}
-/>
-```
-
 ### 视图的位置：measure
 
 触摸的位置相对于手指按下的那个视图，而它可能是你关心的视图的子视图（例如滑块的滑钮）。测量一个视图可以得知它的位置，这样就能改用 page 坐标。在 Rust 中，给视图放一个 `element_ref()`，然后 await 它的 `measure()`；在 TSX 中，调用它的 ref 的 `measure()`：
+
+```tsx tabs
+let track!: ViewRef;
+let origin = 0;
+<View
+  ref={track}
+  onStartShouldSetResponder={() => true}
+  onResponderGrant={async (e) => {
+    const x = e.pageX;
+    origin = (await track.measure())?.pagePosition.x ?? 0;
+    seek(x - origin);
+  }}
+  onResponderMove={(e) => seek(e.pageX - origin)}
+/>;
+```
 
 ```rust tabs
 let track = element_ref();
@@ -405,21 +430,6 @@ view()
         });
     })
     .on_responder_move(move |e: &ResponderEvent| seek(e.page.x - origin.get()))
-```
-
-```tsx tabs
-let track!: ViewRef;
-let origin = 0;
-<View
-  ref={track}
-  onStartShouldSetResponder={() => true}
-  onResponderGrant={async (e) => {
-    const x = e.pageX;
-    origin = (await track.measure())?.pagePosition.x ?? 0;
-    seek(x - origin);
-  }}
-  onResponderMove={(e) => seek(e.pageX - origin)}
-/>;
 ```
 
 它在此前的改动完成布局后返回：Rust 中是一个 `Measurement`（`frame`，即布局处理函数报告的、相对于父视图的框架；以及 `page`，即左上角），TSX 中是 `{ bounds, pagePosition }`。左上角位于 surface 中，或位于视图所在的对话框中，与触摸的 page 坐标相同。周围滚动视图和列表的偏移会计入；transform（包括动画）不计入。视图不在屏幕上时返回 `None` / `null`。
@@ -456,6 +466,45 @@ Rust 组件的响应者从成为响应者起一直保持按下状态，直到它
 
 Rust 处理函数收到一个 `ResponderEvent`：手指在它按下的视图中的位置 `location`、page 坐标 `page`、`timestamp`、按下时按住的修饰键 `modifiers`，以及自成为响应者以来的手势 `gesture`。
 
+```tsx tabs
+import { Canvas, type GestureResponderEvent, mount, signal } from "nsh";
+import { Window } from "nsh/desktop";
+
+function Sketch() {
+  const strokes = signal<[number, number][][]>([]);
+  const point = (e: GestureResponderEvent): [number, number] => [e.locationX, e.locationY];
+  return (
+    <Canvas
+      style={{ flex: 1 }}
+      onStartShouldSetResponder={() => true}
+      onResponderGrant={(e) => {
+        strokes.set([...strokes(), [point(e)]]);
+        return true; // 外层的滚动视图不能接管触摸
+      }}
+      onResponderTerminationRequest={() => false}
+      onResponderMove={(e) => {
+        const all = strokes();
+        strokes.set([...all.slice(0, -1), [...all[all.length - 1], point(e)]]);
+      }}
+      draw={(cx) => {
+        cx.lineWidth = 3;
+        for (const s of strokes()) {
+          cx.beginPath();
+          s.forEach(([x, y], i) => (i === 0 ? cx.moveTo(x, y) : cx.lineTo(x, y)));
+          cx.stroke();
+        }
+      }}
+    />
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <Sketch />
+  </Window>
+));
+```
+
 ```rust tabs
 use nsh_core::prelude::*;
 
@@ -487,40 +536,6 @@ fn sketch() -> impl IntoElement {
 }
 ```
 
-```tsx tabs
-import { Canvas, type GestureResponderEvent, mount, signal } from "nsh";
-
-function Sketch() {
-  const strokes = signal<[number, number][][]>([]);
-  const point = (e: GestureResponderEvent): [number, number] => [e.locationX, e.locationY];
-  return (
-    <Canvas
-      style={{ flex: 1 }}
-      onStartShouldSetResponder={() => true}
-      onResponderGrant={(e) => {
-        strokes.set([...strokes(), [point(e)]]);
-        return true; // 外层的滚动视图不能接管触摸
-      }}
-      onResponderTerminationRequest={() => false}
-      onResponderMove={(e) => {
-        const all = strokes();
-        strokes.set([...all.slice(0, -1), [...all[all.length - 1], point(e)]]);
-      }}
-      draw={(cx) => {
-        cx.lineWidth = 3;
-        for (const s of strokes()) {
-          cx.beginPath();
-          s.forEach(([x, y], i) => (i === 0 ? cx.moveTo(x, y) : cx.lineTo(x, y)));
-          cx.stroke();
-        }
-      }}
-    />
-  );
-}
-
-mount(Sketch);
-```
-
 运行方式：带有任何触摸或响应者处理函数的视图会在原生端监听触摸；平台把发生在它上面（及其内部）的触摸连同沿途正在监听的视图路径一起上报，协商过程在 NSH 的 Rust 核心中进行，按顺序询问接管声明并调用你的处理函数：先从最外层视图向内处理捕获阶段，再从目标向外处理其他的。由此有两个结果：
 
 - **原生滚动视图与响应者相互竞争。** 响应者阻止滚动视图时，外层的滚动视图会停止接管触摸，直到手势结束。如果原生滚动视图先开始拖动，则滚动视图获胜：响应者收到 terminate 处理函数，触摸处理函数收到 cancel。
@@ -529,6 +544,37 @@ mount(Sketch);
 ## PanResponder
 
 在 Rust 中，响应者事件已经带有手势：`ResponderEvent::gesture` 是一个 `PanGesture`，包含自开始以来的距离、速度和手指数量。在 TSX 中，`nsh` 中的 `PanResponder` 封装了手势响应者系统，并附加同样的手势状态；把它的 `panHandlers` 展开到视图上。
+
+```tsx tabs
+import { mount, signal, View } from "nsh";
+import { PanResponder } from "nsh";
+import { Window } from "nsh/desktop";
+
+function Ball() {
+  const pos = signal({ x: 0, y: 0 });
+  let start = { x: 0, y: 0 };
+  const responder = PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onPanResponderGrant: () => {
+      start = pos();
+    },
+    onPanResponderMove: (_, g) => pos.set({ x: start.x + g.dx, y: start.y + g.dy }),
+    onPanResponderRelease: (_, g) => console.log("released at", g.vx, g.vy, "pt/s"),
+  });
+  return (
+    <View
+      {...responder.panHandlers}
+      style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: "#0969da", translate: [pos().x, pos().y] }}
+    />
+  );
+}
+
+mount(() => (
+  <Window id="main">
+    <Ball />
+  </Window>
+));
+```
 
 ```rust tabs
 use nsh_core::prelude::*;
@@ -559,32 +605,6 @@ fn ball() -> impl IntoElement {
 }
 ```
 
-```tsx tabs
-import { mount, signal, View } from "nsh";
-import { PanResponder } from "nsh";
-
-function Ball() {
-  const pos = signal({ x: 0, y: 0 });
-  let start = { x: 0, y: 0 };
-  const responder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderGrant: () => {
-      start = pos();
-    },
-    onPanResponderMove: (_, g) => pos.set({ x: start.x + g.dx, y: start.y + g.dy }),
-    onPanResponderRelease: (_, g) => console.log("released at", g.vx, g.vy, "pt/s"),
-  });
-  return (
-    <View
-      {...responder.panHandlers}
-      style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: "#0969da", translate: [pos().x, pos().y] }}
-    />
-  );
-}
-
-mount(Ball);
-```
-
 手势状态：
 
 | Rust（`PanGesture`） | TSX（`gestureState`） | 说明 |
@@ -602,15 +622,6 @@ mount(Ball);
 
 纵向滚动视图里一个可以横向拖动查看数值的图表，需要接管横向拖动、把纵向拖动留给滚动视图。按下时就接管触摸会让滚动从第一个像素起就被挡住；在你的代码里根据移动来判断又太晚：等它回答时，滚动视图可能已经拿走了触摸。拖动激活（`TouchClaim::on_pan(..)`、`panActivation`）让平台在主线程上随着手指移动来决定：
 
-```rust tabs
-view()
-    .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(px(10.0), px(10.0))))
-    .on_responder_grant(|e: &ResponderEvent| scrub(Some(e.location.x)))
-    .on_responder_move(|e: &ResponderEvent| scrub(Some(e.location.x)))
-    .on_responder_release(|_: &ResponderEvent| scrub(None))
-    .child(chart())
-```
-
 ```tsx tabs
 <View
   panActivation={{ activeOffsetX: 10, failOffsetY: 10 }}
@@ -622,12 +633,52 @@ view()
 </View>
 ```
 
+```rust tabs
+view()
+    .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(px(10.0), px(10.0))))
+    .on_responder_grant(|e: &ResponderEvent| scrub(Some(e.location.x)))
+    .on_responder_move(|e: &ResponderEvent| scrub(Some(e.location.x)))
+    .on_responder_release(|_: &ResponderEvent| scrub(None))
+    .child(chart())
+```
+
 | Rust（`PanActivation`） | TSX | 说明 |
 |---|---|---|
 | `active_offset_x`、`active_offset_y` | `activeOffsetX`、`activeOffsetY` | 手指沿该轴离按下的位置超过这个距离（任一方向，单位点）时，拖动激活。 |
 | `fail_offset_x`、`fail_offset_y` | `failOffsetX`、`failOffsetY` | 手指先超过这个距离时拖动失败：触摸留给滚动视图。 |
+| `direction` | `direction` | 只在这一个方向上激活（`left`、`right`、`up`、`down`）：反方向的拖动，或者主要横穿这个方向的拖动，会失败并留给外层的视图。 |
+| `edge` | `edge` | 只有在这条边（`left`、`right`、`top`、`bottom`）按下的手指才能开始拖动，方向为离开这条边。 |
 
-`PanActivation::horizontal(active, fail)` 和 `PanActivation::vertical(active, fail)` 设置常用的组合。没有激活偏移时，任一方向移动 10 点后激活。激活之前，外层的滚动视图会等待它（iOS），视图的其他接管声明也不会被询问。激活后，滚动视图不能再拿走这些触摸，视图成为响应者（先 grant，再收到移动）；失败时滚动视图照常滚动。在 TSX 中，`PanResponder` 的 `panHandlers` 也可以一起用：和这个属性放在同一个视图上，`onPanResponderGrant` 在激活时运行。
+`PanActivation::horizontal(active, fail)` 和 `PanActivation::vertical(active, fail)` 设置常用的组合。没有激活偏移时，任一方向移动 10 点后激活。激活之前，外层的滚动视图会等待它（iOS），视图的其他接管声明也不会被询问。视图里面不能沿拖动所在方向滚动的滚动视图（横向拖动的视图里的纵向列表）只接手拖动失败的手势，与其他平台相同：斜向拖动归手指先超过的那个偏移。激活后，滚动视图不能再拿走这些触摸，视图成为响应者（先 grant，再收到移动）；失败时滚动视图照常滚动。在 TSX 中，`PanResponder` 的 `panHandlers` 也可以一起用：和这个属性放在同一个视图上，`onPanResponderGrant` 在激活时运行。
+
+### 单向拖动与屏幕边缘拖动
+
+视图自己的拖动（`pan` 值、`onPanStart` / `onPanEnd`）同样遵循它的拖动激活设置：激活时才开始。比如抽屉从屏幕左边缘拖出来打开，打开后的内容只在向左拖时关闭，其他方向的拖动交给下面的分页或列表：
+
+```tsx tabs
+{/* 从屏幕左边缘拖出来打开。 */}
+<View panActivation={{ edge: "left" }} pan={{ x: offset }} onPanEnd={settle} />
+{/* 打开的抽屉：只有向左拖才关闭。 */}
+<View panActivation={{ direction: "left" }} pan={{ x: offset }} onPanEnd={settle} />
+```
+
+```rust tabs
+// 从屏幕左边缘拖出来打开。
+let opener = view()
+    .pan_activation(PanActivation::default().edge(PanEdge::Left))
+    .pan_values(Some(&offset), None)
+    .on_pan_end(move |e: &PanEvent| settle(e));
+// 打开的抽屉：只有向左拖才关闭。
+let content = view()
+    .pan_activation(PanActivation::default().direction(PanDirection::Left))
+    .pan_values(Some(&offset), None)
+    .on_pan_end(move |e: &PanEvent| settle(e));
+```
+
+边缘拖动只在手指按在离这条边 20 点以内时开始：手机和平板上是屏幕的边，桌面上是窗口的边，Web 上是页面的边。拖动事件的 `origin` 给出按下的位置。
+
+- **iOS** 用系统的屏幕边缘拖动手势识别。在导航栈里，返回手势优先：从左边缘拖动时，能返回的页面会返回，栈里的第一个页面则由这个拖动接手。
+- **Android** 在手势导航下把左右两边留给系统的返回手势：系统在那里接手的滑动会执行返回，已经开始的拖动以 `cancelled` 结束。使用三键导航时，从这条边开始的拖动都归这个拖动。
 
 > [!NOTE]
 > 所有速度的单位都是每秒的点数：响应者手势的 `vx` / `vy`、拖动的速度以及弹簧或衰减的速度都是，所以 `vx` 可以直接传给弹簧或衰减。

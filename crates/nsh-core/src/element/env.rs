@@ -3,7 +3,7 @@
 
 use crate::{
     EdgeInsets, Points, Size,
-    platform::{Idiom, Lifecycle, Locale, LocaleSettings, Os},
+    platform::{Idiom, Lifecycle, Locale, LocaleSettings, Network, Os},
 };
 
 /// The environment of a surface, as the platform reports it.
@@ -70,26 +70,40 @@ pub struct Environment {
     /// How many times the system woke from sleep while the surface ran
     /// ([`crate::platform::Environment::wake_count`]).
     pub wake_count: u32,
+    /// How the device reaches the network
+    /// ([`crate::platform::Environment::network`]).
+    pub network: Network,
     /// The platform picks colors from the screen
     /// ([`crate::platform::Environment::screen_color`]).
     pub screen_color: bool,
+    /// The platform reports clipboard writes' results
+    /// ([`crate::platform::Environment::clipboard_write_result`]).
+    pub clipboard_write_result: bool,
     /// The platform renders canvas drawings offscreen into images
     /// ([`crate::platform::Environment::canvas_render`]).
     pub canvas_render: bool,
     /// The platform shows the system's share sheet
     /// ([`crate::platform::Environment::share`]).
     pub share: bool,
+    /// The platform opens the app's page in the system's settings
+    /// ([`crate::platform::Environment::app_settings`]).
+    pub app_settings: bool,
     /// The platform shows web sign-in sessions
     /// ([`crate::platform::Environment::auth_session`]).
     pub auth_session: bool,
+    /// Links of the schemes the app claims reach it
+    /// ([`field@crate::platform::Environment::scheme_links`], resolved: `true`
+    /// on every OS but the web unless the platform says otherwise).
+    pub scheme_links: bool,
     /// What the device can unlock with.
     pub device_auth: crate::element::DeviceAuthKind,
+    /// A global menu bar the app menu moves to (KDE Plasma's on Linux).
+    pub global_menu: bool,
+    /// The platform shows a system tray / status item on a desktop.
+    pub tray: bool,
     /// The platform shows file dialogs and opens, reveals and trashes local
     /// paths ([`crate::platform::Environment::file_requests`]).
     pub file_requests: bool,
-    /// The platform recognizes speech
-    /// ([`crate::platform::Environment::speech`]).
-    pub speech: bool,
     /// The platform shows notifications
     /// ([`crate::platform::Environment::notifications`]).
     pub notifications: bool,
@@ -117,12 +131,6 @@ pub struct Environment {
     /// The platform draws shader views
     /// ([`crate::platform::Environment::shaders`]).
     pub shaders: bool,
-    /// The system shows the app's tray icon
-    /// ([`crate::platform::Environment::tray`]).
-    pub tray: bool,
-    /// The application menu is in the desktop's global menu bar
-    /// ([`crate::platform::Environment::global_menu`]).
-    pub global_menu: bool,
 }
 
 impl Environment {
@@ -162,13 +170,18 @@ impl Default for Environment {
             host: false,
             lifecycle: Lifecycle::Active,
             wake_count: 0,
+            network: Network::default(),
             screen_color: false,
+            clipboard_write_result: false,
             canvas_render: false,
             share: false,
+            app_settings: false,
             auth_session: false,
+            scheme_links: true,
             device_auth: crate::element::DeviceAuthKind::None,
+            global_menu: false,
+            tray: false,
             file_requests: false,
-            speech: false,
             notifications: false,
             audio: false,
             tab_bar: true,
@@ -178,8 +191,6 @@ impl Default for Environment {
             web_views: true,
             webview_requests: false,
             shaders: true,
-            tray: true,
-            global_menu: false,
         }
     }
 }

@@ -9,6 +9,29 @@ demo: el-sheet
 
 Sheet 是位于屏幕一侧边缘的面板，背后的背景层覆盖其余部分：筛选条件、分享面板、侧边抽屉。按下背景层、Escape、Android 返回键和 VoiceOver 的退出手势会关闭它。它显示在所在窗口中一切内容之上，在每种设备上都一样，自己不绘制任何东西：面板和背景层都属于应用。
 
+```tsx tabs
+import { signal, Text, View } from "nsh";
+import { Sheet } from "nsh/base";
+
+function Filters() {
+  const open = signal(false);
+  return (
+    <>
+      <View onPress={() => open.set(true)}><Text>Filters</Text></View>
+      <Sheet
+        open={open()}
+        onOpenChange={(e) => open.set(e.open)}
+        popupClass="gap-3 rounded-t-2xl bg-white p-6"
+        backdropClass="bg-black/40"
+      >
+        <Text class="font-semibold">Filters</Text>
+        <View onPress={() => open.set(false)}><Text>Done</Text></View>
+      </Sheet>
+    </>
+  );
+}
+```
+
 ```rust tabs
 use nsh_base::{SheetEvent, sheet};
 use nsh_core::prelude::*;
@@ -30,29 +53,6 @@ fn filters(open: Signal<bool>) -> impl IntoElement {
                 .child(text("Filters").font_weight(FontWeight::SEMIBOLD))
                 .child(view().on_press(move || open.set(false)).child(text("Done"))),
         )
-}
-```
-
-```tsx tabs
-import { signal, Text, View } from "nsh";
-import { Sheet } from "nsh/base";
-
-function Filters() {
-  const open = signal(false);
-  return (
-    <>
-      <View onPress={() => open.set(true)}><Text>Filters</Text></View>
-      <Sheet
-        open={open()}
-        onOpenChange={(e) => open.set(e.open)}
-        popupClass="gap-3 rounded-t-2xl bg-white p-6"
-        backdropClass="bg-black/40"
-      >
-        <Text class="font-semibold">Filters</Text>
-        <View onPress={() => open.set(false)}><Text>Done</Text></View>
-      </Sheet>
-    </>
-  );
 }
 ```
 
@@ -136,6 +136,8 @@ const detent = signal<SheetDetent>("medium");
 <a id="the-software-keyboard"></a>
 
 ## 软键盘
+
+原生 Android 中，Sheet 自己的模态窗口已扣除整个输入法区域。Sheet 与抽屉只补回键盘与底部安全区重叠的部分，让原有安全区留白落在键盘后方，不再重复抬升面板。标题与关闭按钮保留在屏幕内，面板内容与其他平台一样停在键盘上方；其他平台则在完整高度的呈现区域内移动面板。这项偏移仅属于 Sheet 的模态根视图，其他弹层保留各自的呈现方式和键盘处理。
 
 软键盘弹起时，贴着屏幕底边的面板（底部 sheet、左右两侧的抽屉）改为贴在键盘上沿，并随键盘的弹起和收起按键盘自己的曲线移动。
 面板底部照常按安全区留白（`pb-[env(safe-area-inset-bottom)]`，Rust 用 `.pb_safe_area()`），与没有键盘时一样：

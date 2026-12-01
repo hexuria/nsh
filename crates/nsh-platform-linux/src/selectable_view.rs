@@ -736,6 +736,27 @@ fn select_all(surface: &Rc<Surface>, id: NodeId) {
     }
 }
 
+/// `ref.clearSelection()` on `view` (`Command::ClearSelection`): clears
+/// the selections of the areas that are `view`, inside it or around it.
+pub(crate) fn clear_in(surface: &Surface, view: &NshView) {
+    let within = |inner: &NshView, outer: &NshView| {
+        let mut current = Some(inner.clone());
+        while let Some(v) = current {
+            if &v == outer {
+                return true;
+            }
+            current = v.parent_view();
+        }
+        false
+    };
+    let ids: Vec<NodeId> = surface.selection.areas.borrow().keys().copied().collect();
+    for id in ids {
+        if view_of(surface, id).is_some_and(|area| within(&area, view) || within(view, &area)) {
+            clear(surface, id);
+        }
+    }
+}
+
 /// Clears area `id`'s selection.
 fn clear(surface: &Surface, id: NodeId) {
     let changed = surface
@@ -862,4 +883,109 @@ fn in_control(view: &NshView) -> bool {
         current = v.parent_view();
     }
     false
+}
+
+/// Whether a view between text `view` and its area (the area included)
+/// sets a cursor: as CSS inherits `cursor`, the texts inside show it, not
+/// the I-beam.
+pub(crate) fn cursor_above(view: &NshView) -> bool {
+    let mut current = view.parent_view();
+    while let Some(v) = current {
+        let s = v.state();
+        if s.style.cursor != nsh_core::Cursor::Auto {
+            return true;
+        }
+        if s.props.selectable_view {
+            return false;
+        }
+        drop(s);
+        current = v.parent_view();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_base::text_view;
+    use nsh_core::prelude::*;
+
+    use super::*;
+    use crate::gtk_test::{run, show, surface, wait_until};
+
+    /// Ordered items with nested bullets: every marker is generated chrome.
+    const DOC: &str = "\
+1. **one**
+   - alpha
+   - beta
+2. **two**
+   - gamma
+   - delta
+3. **three**
+   - eps
+4. **four** tail
+";
+
+    #[component]
+    fn Doc() -> impl IntoElement {
+        view()
+            .w(px(600.0))
+            .p(px(20.0))
+            .child(text_view().selectable(true).markdown(DOC))
+    }
+
+    /// A drag from the second item into the fourth highlights the items'
+    /// texts only: no list marker, nested or not, before or inside the
+    /// range, draws a highlight.
+    #[test]
+    fn a_drag_across_list_items_never_highlights_their_markers() {
+        run(|| {
+            let surface = surface();
+            surface.start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<Doc>()));
+            let window = show(&surface);
+            window.set_default_size(700, 400);
+            let views =
+                || -> Vec<NshView> { surface.mounter.borrow().views.values().cloned().collect() };
+            let text_of = |v: &NshView| v.state().text.as_ref().map(|t| t.text.text.to_string());
+            let find = |s: &str| {
+                views()
+                    .into_iter()
+                    .find(|v| text_of(v).as_deref() == Some(s) && v.is_mapped())
+            };
+            assert!(wait_until(
+                || find("two").is_some() && find("four tail").is_some()
+            ));
+            // Laid out at the window's size.
+            wait_until(|| false);
+            let (two, four) = (find("two").unwrap(), find("four tail").unwrap());
+            let area = area_of(&two).expect("the TextView is a selectable view");
+            let at = |v: &NshView, dx: f32| {
+                let c = v.state().text.as_ref().unwrap().content;
+                let p = v
+                    .compute_point(
+                        &surface.root,
+                        &graphene::Point::new(c.origin.x.0 + dx, c.origin.y.0 + 5.0),
+                    )
+                    .unwrap();
+                (p.x(), p.y())
+            };
+            let (from, to) = (at(&two, 1.0), at(&four, 20.0));
+            begin(
+                &surface,
+                &area,
+                from,
+                0.0,
+                gdk::ModifierType::empty(),
+                false,
+            );
+            assert!(dragged(&surface, to.0, to.1));
+            released(&surface);
+            let mut lit: Vec<String> = views()
+                .iter()
+                .filter(|v| v.state().area_selection.is_some())
+                .filter_map(text_of)
+                .collect();
+            lit.sort();
+            assert_eq!(lit, ["delta", "eps", "four tail", "gamma", "three", "two"]);
+        });
+    }
 }

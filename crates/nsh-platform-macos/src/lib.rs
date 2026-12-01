@@ -48,6 +48,7 @@ mod native;
 mod navigation;
 mod net;
 mod pace;
+mod panels;
 mod picker;
 mod screen_color;
 pub mod scroll;
@@ -56,7 +57,7 @@ mod shader;
 mod share;
 mod sight;
 // Shared with iOS.
-use nsh_platform_apple::{audio, notifications, speech};
+use nsh_platform_apple::{audio, notifications};
 pub mod surface;
 #[cfg(feature = "dev")]
 pub mod synth;

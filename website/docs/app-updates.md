@@ -103,6 +103,22 @@ For notes in more than one language, add `--notes <tag>=<file>` for each, a BCP 
 upload them with it. Check with `checkForUpdate({ locale })` and `update.notes` is the one in that language, downloaded
 alone, or the untagged notes when there is none. Apps on older runtimes keep showing the untagged notes.
 
+### Smaller downloads
+
+Pass the previous release's archives with `--previous` and `nsh update-manifest` writes a zstd patch per platform,
+from that version to this one, beside the manifest; upload them too. An app running the previous version downloads the
+patch instead of the archive, rebuilds the new app from its installed files and installs it as usual. It falls back
+to the whole archive when its files are not the released ones, the patch fails, or its result does not match the
+SHA-256 in the signed manifest. Apps on older versions, or older runtimes, download the archive as before.
+
+```sh
+gh release download v1.2.0 -p 'My-App-1.2.0-*' -D previous
+nsh update-manifest *.tar.gz *.zip --previous previous/* --notes CHANGES.md --key keys/update.secret
+```
+
+On NSH's own release packages a patch between adjacent versions is 24–37% of the archive. Making one takes about a
+minute and up to 0.7 GB of memory per platform, so do it in the release CI; applying one takes well under a second.
+
 ## OTA updates
 
 A release that changes only the app's TSX needs no new app: [OTA updates](/docs/ota-updates) deliver it as a signed
@@ -127,11 +143,12 @@ device.
 ## What is checked
 
 - The manifest's signature, when there is a `publicKey`.
-- The manifest's app id: it must be this app's.
 - The version: only a newer one is offered, so an old manifest cannot downgrade the app.
 - URLs: HTTPS only (plain HTTP only to this machine, for local tests).
 - The archive's size and SHA-256.
-- The new app: its id and executable, and on macOS its code signature.
+- The new app: one runnable app (its executable, and on macOS its code signature). Its id and executable name may
+  differ from the installed app's, so an update can rename the app or move it to a new id: the manifest's signature is
+  what binds an update to the app. Apps sharing a signing key install whatever their `"updater"` source serves.
 - That this run is the package itself: an NSH module running inside another app cannot replace it.
 - An OTA package: its signature against `packages.roots`, the app id, a build newer than the running one
   and than any the app ran before, the runtime it needs, its size and SHA-256.
