@@ -5166,6 +5166,7 @@ mod tests {
             modules: Vec::new(),
             minimums: crate::apple::AppleMinimums::default(),
             shared: false,
+            patched: Vec::new(),
         }
     }
 

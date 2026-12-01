@@ -2074,6 +2074,8 @@ mod tests {
             dev: false,
             cleartext: false,
             notifications,
+            backup: true,
+            biometric: false,
             microphone: false,
             camera: false,
             libraries: &[],
