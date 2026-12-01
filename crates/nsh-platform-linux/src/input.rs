@@ -1262,20 +1262,29 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
             link_cursor(surface, x, y);
             mouse_moved(surface, x, y, held);
         }
-        // A right click: the press opens the menu, the release follows,
-        // as a real one's does. No made-up GTK button event can reach a
-        // text field's own click gesture, so its public menu action opens
-        // the same menu when NSH's handlers did not take the click.
+        // A right click's press and release. No made-up GTK button event
+        // can reach a text field's own click gesture, so its public menu
+        // action opens the same menu when NSH's handlers did not take the
+        // click.
         Simulated::ContextMenu(x, y) => {
             let root = event_root(surface);
-            if !context_menu(surface, x, y, held)
+            let text_menu = if !context_menu(surface, x, y, held)
                 && let Some(hit) = pick(&root, x, y)
                 && hit.view.state().kind == ViewKind::Input
                 && let Some(native) = hit.native
             {
-                popup_text_menu(&native, &root, x, y);
-            }
+                prepare_text_menu(&native, &root, x, y)
+            } else {
+                None
+            };
             mouse_up(surface, x, y, held, MouseButton::Right);
+            // GTK's popover grab would treat this click's release as outside
+            // the menu it had just opened and close it again, so the fallback
+            // opens once the release has been delivered. Its point is already
+            // converted above, before either side effect moves the field.
+            if let Some((editor, point)) = text_menu {
+                popup_text_menu_at(&editor, point);
+            }
         }
     }
 }
@@ -1288,19 +1297,38 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
 /// otherwise anchor it to the caret or the whole field.
 #[cfg(feature = "dev")]
 fn popup_text_menu(widget: &gtk::Widget, root: &NshView, x: f32, y: f32) -> bool {
-    let Some(editor) = text_editor_at_or_above(widget) else {
+    let Some((editor, point)) = prepare_text_menu(widget, root, x, y) else {
         return false;
     };
+    popup_text_menu_at(&editor, point)
+}
+
+/// The text editor and editor-local point of a text menu, captured before
+/// focus or click side effects can move the widget.
+#[cfg(feature = "dev")]
+fn prepare_text_menu(
+    widget: &gtk::Widget,
+    root: &NshView,
+    x: f32,
+    y: f32,
+) -> Option<(gtk::Widget, graphene::Point)> {
+    let editor = text_editor_at_or_above(widget)?;
     let Some(point) = root.compute_point(&editor, &graphene::Point::new(x, y)) else {
         log::debug!("linux: a text menu point did not convert to the editor");
-        return false;
+        return None;
     };
-    focus_native(&editor);
+    Some((editor, point))
+}
+
+/// Opens the prepared editor's menu at its editor-local point.
+#[cfg(feature = "dev")]
+fn popup_text_menu_at(editor: &gtk::Widget, point: graphene::Point) -> bool {
+    focus_native(editor);
     if editor.activate_action("menu.popup", None).is_err() {
         log::debug!("linux: a text field's menu.popup action did not activate");
         return false;
     }
-    let Some(popover) = popover_menu_inside(&editor) else {
+    let Some(popover) = popover_menu_inside(editor) else {
         log::debug!("linux: a text field's menu.popup action opened no popover");
         return false;
     };
@@ -3364,7 +3392,23 @@ mod tests {
                 shown.is_some()
             });
             assert!(focused, "the click focused the text field");
-            assert!(presented, "the text menu popover is mapped");
+            if !presented {
+                let direct = popup_text_menu(&editor, &surface.root, 30.0, 40.0);
+                let direct_presented = direct
+                    && wait_until(|| {
+                        popover_menu_inside(&editor).is_some_and(|popover| popover.is_mapped())
+                    });
+                let state = popover_menu_inside(&editor).map(|popover| {
+                    (
+                        popover.is_visible(),
+                        popover.is_mapped(),
+                        popover.parent().is_some(),
+                    )
+                });
+                panic!(
+                    "the text menu popover is mapped: direct fallback opened={direct}, direct mapped={direct_presented}, popover visible/mapped/parented={state:?}"
+                );
+            }
             let (pointing, rect) = shown.expect("the popover").pointing_to();
             assert!(pointing, "the menu points at the click");
             assert_eq!((rect.x(), rect.y()), (10, 10));
