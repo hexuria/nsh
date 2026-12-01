@@ -1263,12 +1263,29 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
             mouse_moved(surface, x, y, held);
         }
         // A right click: the press opens the menu, the release follows,
-        // as a real one's does.
+        // as a real one's does. No made-up GTK button event can reach a
+        // text field's own click gesture, so its public menu action opens
+        // the same menu when NSH's handlers did not take the click.
         Simulated::ContextMenu(x, y) => {
-            context_menu(surface, x, y, held);
+            if !context_menu(surface, x, y, held)
+                && let Some(native) = pick(&event_root(surface), x, y).and_then(|hit| hit.native)
+            {
+                popup_text_menu(&native);
+            }
             mouse_up(surface, x, y, held, MouseButton::Right);
         }
     }
+}
+
+/// Opens the native context menu of a text field (`GtkText` or
+/// `GtkTextView`) through its public `menu.popup` action, the same action
+/// its Menu key and Shift+F10 shortcut activate.
+#[cfg(feature = "dev")]
+fn popup_text_menu(widget: &gtk::Widget) -> bool {
+    if !widget.is::<gtk::Text>() && !widget.is::<gtk::TextView>() {
+        return false;
+    }
+    widget.activate_action("menu.popup", None).is_ok()
 }
 
 /// Focuses `widget` or the first focusable widget inside it. A text
@@ -3218,5 +3235,43 @@ mod tests {
     fn wheel_notches_scale_with_the_view() {
         assert!((notch(1000.0) - 100.0).abs() < 0.01);
         assert_eq!(notch(0.0), 1.0);
+    }
+
+    /// A simulated secondary click cannot be handed to GTK as a real
+    /// button event, but opens the same menu as the Menu key through the
+    /// text widget's public action.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn popup_text_menu_uses_the_widget_action() {
+        crate::gtk_test::run(|| {
+            fn popover_inside(widget: &gtk::Widget) -> Option<gtk::PopoverMenu> {
+                let mut child = widget.first_child();
+                while let Some(now) = child {
+                    if let Some(popover) = now.downcast_ref::<gtk::PopoverMenu>() {
+                        return Some(popover.clone());
+                    }
+                    if let Some(found) = popover_inside(&now) {
+                        return Some(found);
+                    }
+                    child = now.next_sibling();
+                }
+                None
+            }
+
+            let text = gtk::Text::new();
+            let window = gtk::Window::new();
+            window.set_child(Some(&text));
+            window.present();
+            assert!(popup_text_menu(text.upcast_ref::<gtk::Widget>()));
+            let shown = crate::gtk_test::wait_until(|| {
+                popover_inside(text.upcast_ref::<gtk::Widget>())
+                    .is_some_and(|popover| popover.is_visible())
+            });
+            assert!(!popup_text_menu(
+                gtk::Button::new().upcast_ref::<gtk::Widget>()
+            ));
+            window.destroy();
+            assert!(shown, "the text menu popup is visible");
+        });
     }
 }

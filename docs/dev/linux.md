@@ -220,7 +220,10 @@ implements `nsh_testing::agent::Native`, each call on the GTK main thread (`Main
 `synth.rs` makes. GTK 4 cannot be handed a made-up event, so the input goes through the handlers real input reaches:
 
 - a press is the mouse's down and up at the view's middle through `input::simulate` (after a hover), and a release on
-  a hosted widget (a text field) focuses it, as a real click would;
+  a hosted widget (a text field) focuses it, as a real click would. A secondary press goes through `context_menu`:
+  where no `onContextMenu` or selectable-text menu takes it and the hit is a text field, the field's public
+  `menu.popup` action opens its GTK menu (the action the Menu key and Shift+F10 activate), because GTK 4 cannot be
+  handed the made-up button event that would reach its own gesture;
 - keys (typing, `keyboard.press`, `keyboard.down` / `up`, Return, Backspace, select all) take one of two paths:
   - **under X11** (Xvfb, Xorg, Xwayland: GDK's display is a `GdkX11Display` and the server has XTest), they are real
     key events (`xtest.rs`): the window gets the X input focus, and `XTestFakeKeyEvent` presses and releases the
