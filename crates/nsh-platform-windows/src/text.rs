@@ -2949,7 +2949,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
     use crate::chrome::LocalItem;
     let selected = selected_text(view).is_some_and(|t| !t.is_empty());
     let (copy, all) = (view.clone(), view.clone());
-    crate::chrome::popup_actions(
+    crate::chrome::popup_edit_menu(
         surface,
         vec![
             LocalItem::Item {
@@ -2972,6 +2972,11 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                 }),
             },
         ],
+        crate::chrome::EditMenuOwner {
+            input: None,
+            selection: false,
+            secure: false,
+        },
     );
 }
 
