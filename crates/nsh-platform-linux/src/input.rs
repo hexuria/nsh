@@ -3344,8 +3344,10 @@ mod tests {
             simulate(&surface, Simulated::ContextMenu(10.0, 10.0));
 
             let editor = editor_inside(input.upcast_ref()).expect("the input's editor");
-            let focused =
-                wait_until(|| window.focus().is_some_and(|focus| focus == editor.clone()));
+            let focused = wait_until(|| {
+                gtk::prelude::GtkWindowExt::focus(&window)
+                    .is_some_and(|focus| focus == editor.clone())
+            });
             let mut shown = None;
             let presented = wait_until(|| {
                 shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
