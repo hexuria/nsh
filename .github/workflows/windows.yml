@@ -99,10 +99,10 @@ jobs:
       - name: Keep Cargo's build paths short
         shell: pwsh
         run: |
-          $home = Join-Path $env:USERPROFILE '.cargo'
-          New-Item -ItemType Directory -Force -Path $home | Out-Null
+          $cargoHomeDir = Join-Path $env:USERPROFILE '.cargo'
+          New-Item -ItemType Directory -Force -Path $cargoHomeDir | Out-Null
           if (-not (Test-Path -LiteralPath 'C:\c')) {
-            New-Item -ItemType Junction -Path 'C:\c' -Target $home | Out-Null
+            New-Item -ItemType Junction -Path 'C:\c' -Target $cargoHomeDir | Out-Null
           }
           if ((Get-Item -LiteralPath 'C:\c').PSIsContainer) {
             'CARGO_HOME=C:\c' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
