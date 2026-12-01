@@ -226,7 +226,9 @@ implements `nsh_testing::agent::Native`, each call on the GTK main thread (`Main
   handed the made-up button event that would reach its own gesture. The fallback focuses the field as GTK's click
   gesture would and moves the popover GTK opened to the click's point: the public action itself is the keyboard
   path and would otherwise anchor the menu to the caret or the whole field. It is limited to NSH input views;
-  a text editor inside a custom native component keeps its component's own behavior;
+  a text editor inside a custom native component keeps its component's own behavior. Because the click never enters
+  GTK's event stream, GTK's outside-press popover grab cannot dismiss that menu for later simulated presses: a caller
+  driving native edit menus has to close or choose from it explicitly;
 - keys (typing, `keyboard.press`, `keyboard.down` / `up`, Return, Backspace, select all) take one of two paths:
   - **under X11** (Xvfb, Xorg, Xwayland: GDK's display is a `GdkX11Display` and the server has XTest), they are real
     key events (`xtest.rs`): the window gets the X input focus, and `XTestFakeKeyEvent` presses and releases the
