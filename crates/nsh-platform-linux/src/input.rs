@@ -1262,13 +1262,124 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
             link_cursor(surface, x, y);
             mouse_moved(surface, x, y, held);
         }
-        // A right click: the press opens the menu, the release follows,
-        // as a real one's does.
+        // A right click's press and release. No made-up GTK button event
+        // can reach a text field's own click gesture, so its public menu
+        // action opens the same menu when NSH's handlers did not take the
+        // click.
         Simulated::ContextMenu(x, y) => {
-            context_menu(surface, x, y, held);
+            let root = event_root(surface);
+            let text_menu = if !context_menu(surface, x, y, held)
+                && let Some(hit) = pick(&root, x, y)
+                && hit.view.state().kind == ViewKind::Input
+            {
+                // GTK's own pick can stop on an input's wrapper rather than
+                // the editor inside it; the input's semantic identity is the
+                // ownership boundary, so look through its whole native tree.
+                prepare_text_menu(hit.view.upcast_ref(), &root, x, y)
+            } else {
+                None
+            };
             mouse_up(surface, x, y, held, MouseButton::Right);
+            // GTK's popover grab would treat this click's release as outside
+            // the menu it had just opened and close it again, so the fallback
+            // opens once the release has been delivered. Its point is already
+            // converted above, before either side effect moves the field.
+            if let Some((editor, point)) = text_menu {
+                popup_text_menu_at(&editor, point);
+            }
         }
     }
+}
+
+/// Opens the native context menu of a text field (`GtkText` or
+/// `GtkTextView`) through its public `menu.popup` action. GTK gives a
+/// simulated click no event for the field's own gesture, so the fallback
+/// reproduces that gesture's focus and moves the popup GTK opened to the
+/// click's point; `menu.popup` itself is the keyboard action and would
+/// otherwise anchor it to the caret or the whole field.
+/// The text editor and editor-local point of a text menu, captured before
+/// focus or click side effects can move the widget.
+#[cfg(feature = "dev")]
+fn prepare_text_menu(
+    widget: &gtk::Widget,
+    root: &NshView,
+    x: f32,
+    y: f32,
+) -> Option<(gtk::Widget, graphene::Point)> {
+    let editor = text_editor_at_or_above(widget)?;
+    let Some(point) = root.compute_point(&editor, &graphene::Point::new(x, y)) else {
+        log::debug!("linux: a text menu point did not convert to the editor");
+        return None;
+    };
+    Some((editor, point))
+}
+
+/// Opens the prepared editor's menu at its editor-local point.
+#[cfg(feature = "dev")]
+fn popup_text_menu_at(editor: &gtk::Widget, point: graphene::Point) -> bool {
+    focus_native(editor);
+    if editor.activate_action("menu.popup", None).is_err() {
+        log::debug!("linux: a text field's menu.popup action did not activate");
+        return false;
+    }
+    let Some(popover) = popover_menu_inside(editor) else {
+        log::debug!("linux: a text field's menu.popup action opened no popover");
+        return false;
+    };
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(
+        point.x().round() as i32,
+        point.y().round() as i32,
+        1,
+        1,
+    )));
+    true
+}
+
+/// The text editor `widget` is or sits inside, if one is above it.
+#[cfg(feature = "dev")]
+fn text_editor_at_or_above(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut now = Some(widget.clone());
+    while let Some(widget) = now {
+        if widget.is::<gtk::Text>() || widget.is::<gtk::TextView>() {
+            return Some(widget);
+        }
+        now = widget.parent();
+    }
+    text_editor_inside(widget)
+}
+
+/// The deepest text editor inside `widget`, where a semantic input wraps
+/// its editor in GTK widgets of its own.
+#[cfg(feature = "dev")]
+fn text_editor_inside(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut child = widget.first_child();
+    while let Some(now) = child {
+        if now.is::<gtk::Text>() || now.is::<gtk::TextView>() {
+            return Some(now);
+        }
+        if let Some(editor) = text_editor_inside(&now) {
+            return Some(editor);
+        }
+        child = now.next_sibling();
+    }
+    None
+}
+
+/// The visible text-menu popover inside an editor. GTK owns and parents
+/// it; the agent only adjusts where the already-open public popover points.
+#[cfg(feature = "dev")]
+fn popover_menu_inside(widget: &gtk::Widget) -> Option<gtk::PopoverMenu> {
+    let mut child = widget.first_child();
+    while let Some(now) = child {
+        if let Some(popover) = now.downcast_ref::<gtk::PopoverMenu>() {
+            return Some(popover.clone());
+        }
+        if let Some(found) = popover_menu_inside(&now) {
+            return Some(found);
+        }
+        child = now.next_sibling();
+    }
+    None
 }
 
 /// Focuses `widget` or the first focusable widget inside it. A text
@@ -3218,5 +3329,128 @@ mod tests {
     fn wheel_notches_scale_with_the_view() {
         assert!((notch(1000.0) - 100.0).abs() < 0.01);
         assert_eq!(notch(0.0), 1.0);
+    }
+
+    /// Exercises a hosted input's simulated secondary-click menu. GTK
+    /// takes the tests' one thread, so the assertions stay inside `run`.
+    #[cfg(feature = "dev")]
+    fn hosted_input_menu(multiline: bool) {
+        use nsh_core::MountItem;
+
+        use crate::gtk_test::{apply, frame, run, show, surface, view, wait_until};
+
+        run(move || {
+            let surface = surface();
+            let config = nsh_core::InputConfig {
+                multiline,
+                ..Default::default()
+            };
+            apply(
+                &surface,
+                &[
+                    MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::Input,
+                    },
+                    MountItem::Insert {
+                        parent: ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                    MountItem::Frame {
+                        id: 2,
+                        frame: frame(20.0, 30.0, 100.0, 80.0),
+                    },
+                    MountItem::Input {
+                        id: 2,
+                        config: Box::new(config),
+                    },
+                ],
+            );
+            let window = show(&surface);
+            let input = view(&surface, 2);
+            assert!(wait_until(|| input.is_mapped()));
+            let editor = text_editor_inside(input.upcast_ref()).expect("the input's editor");
+            // Mapping precedes the first allocation on some CI timing: the
+            // click's root point is not the editor's until GTK has placed the
+            // hosted editor. Real agent input reaches an already laid-out
+            // surface, so wait for that state here.
+            assert!(wait_until(|| {
+                surface
+                    .root
+                    .compute_point(&editor, &graphene::Point::new(30.0, 40.0))
+                    .is_some_and(|point| {
+                        (point.x().round() as i32, point.y().round() as i32) == (10, 10)
+                    })
+            }));
+            crate::xtest::Xtest::with(|x| {
+                x.focus(&window);
+                assert!(wait_until(|| window.is_active()));
+                simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
+            });
+
+            let mut shown = None;
+            let presented = wait_until(|| {
+                shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
+                shown.is_some()
+            });
+            if !presented {
+                let direct = prepare_text_menu(&editor, &surface.root, 30.0, 40.0)
+                    .is_some_and(|(editor, point)| popup_text_menu_at(&editor, point));
+                let direct_presented = direct
+                    && wait_until(|| {
+                        popover_menu_inside(&editor).is_some_and(|popover| popover.is_mapped())
+                    });
+                let state = popover_menu_inside(&editor).map(|popover| {
+                    (
+                        popover.is_visible(),
+                        popover.is_mapped(),
+                        popover.parent().is_some(),
+                    )
+                });
+                panic!(
+                    "the text menu popover is mapped: direct fallback opened={direct}, direct mapped={direct_presented}, popover visible/mapped/parented={state:?}"
+                );
+            }
+            let (pointing, rect) = shown.expect("the popover").pointing_to();
+            assert!(pointing, "the menu points at the click");
+            assert_eq!((rect.x(), rect.y()), (10, 10));
+            window.destroy();
+        });
+    }
+
+    /// A simulated secondary click on a hosted single-line input opens its
+    /// GTK menu and points the menu at the click rather than the keyboard
+    /// action's caret anchor. GTK's popover owns focus while it is open.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_simulated_secondary_click_opens_a_text_input_menu() {
+        hosted_input_menu(false);
+    }
+
+    /// The multiline input's `GtkTextView`, inside its scroller, behaves the
+    /// same way.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_simulated_secondary_click_opens_a_multiline_input_menu() {
+        hosted_input_menu(true);
+    }
+
+    /// The fallback is only for GTK's text editors.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn popup_text_menu_refuses_a_non_text_widget() {
+        crate::gtk_test::run(|| {
+            let surface = crate::gtk_test::surface();
+            assert!(
+                prepare_text_menu(
+                    gtk::Button::new().upcast_ref::<gtk::Widget>(),
+                    &surface.root,
+                    0.0,
+                    0.0,
+                )
+                .is_none()
+            );
+        });
     }
 }

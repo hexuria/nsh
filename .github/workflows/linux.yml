@@ -211,6 +211,8 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a cargo test -p nsh-platform-linux --no-default-features --features dev --lib access::tests::activation_ -- --nocapture
           dbus-run-session -- xvfb-run -a cargo test -p nsh-platform-linux --no-default-features --features dev --lib access::tests::atspi_activation_ -- --ignored --nocapture
+          dbus-run-session -- xvfb-run -a cargo test -p nsh-platform-linux --no-default-features --features dev --lib input::tests::a_simulated_secondary_click_opens_a_text_input_menu -- --nocapture
+          dbus-run-session -- xvfb-run -a cargo test -p nsh-platform-linux --no-default-features --features dev --lib input::tests::a_simulated_secondary_click_opens_a_multiline_input_menu -- --nocapture
 
       # The examples' tests in GTK windows on a virtual display, with the
       # platform's input (`nsh test --target linux`): those a real platform
