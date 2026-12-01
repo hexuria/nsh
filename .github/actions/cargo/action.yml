@@ -37,11 +37,17 @@ runs:
         VERSION: 0.102.0-9
         SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
       run: |
+        install_cargo() {
+          tmp="$(mktemp)"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmp" https://huacnlee.github.io/cargo/install.sh
+          sh "$tmp" "$@"
+          rm -f "$tmp"
+        }
         if [[ "$SELF_HOSTED" == true ]]; then
           dir="$RUNNER_TOOL_CACHE/huacnlee-cargo/$VERSION"
-          [[ -x "$dir/cargo" ]] || curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh -s -- --version "$VERSION" --dir "$dir"
+          [[ -x "$dir/cargo" ]] || install_cargo --version "$VERSION" --dir "$dir"
         else
-          curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh -s -- --version "$VERSION"
+          install_cargo --version "$VERSION"
           dir="${CARGO_HOME:-$HOME/.cargo}/bin"
         fi
         echo "$dir" >> "$GITHUB_PATH"
@@ -52,7 +58,17 @@ runs:
         VERSION: 0.102.0-9
         SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
       run: |
-        $install = [scriptblock]::Create((irm https://huacnlee.github.io/cargo/install.ps1))
+        $scriptText = $null
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+          try {
+            $scriptText = (irm https://huacnlee.github.io/cargo/install.ps1)
+            break
+          } catch {
+            if ($attempt -eq 5) { throw }
+            Start-Sleep -Seconds 5
+          }
+        }
+        $install = [scriptblock]::Create($scriptText)
         if ($env:SELF_HOSTED -eq 'true') {
           $dir = Join-Path $env:RUNNER_TOOL_CACHE "huacnlee-cargo\$env:VERSION"
           if (-not (Test-Path -LiteralPath (Join-Path $dir 'cargo.exe'))) {
