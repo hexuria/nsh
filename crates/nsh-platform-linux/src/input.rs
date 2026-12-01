@@ -1295,14 +1295,6 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
 /// reproduces that gesture's focus and moves the popup GTK opened to the
 /// click's point; `menu.popup` itself is the keyboard action and would
 /// otherwise anchor it to the caret or the whole field.
-#[cfg(feature = "dev")]
-fn popup_text_menu(widget: &gtk::Widget, root: &NshView, x: f32, y: f32) -> bool {
-    let Some((editor, point)) = prepare_text_menu(widget, root, x, y) else {
-        return false;
-    };
-    popup_text_menu_at(&editor, point)
-}
-
 /// The text editor and editor-local point of a text menu, captured before
 /// focus or click side effects can move the widget.
 #[cfg(feature = "dev")]
@@ -3393,7 +3385,8 @@ mod tests {
             });
             assert!(focused, "the click focused the text field");
             if !presented {
-                let direct = popup_text_menu(&editor, &surface.root, 30.0, 40.0);
+                let direct = prepare_text_menu(&editor, &surface.root, 30.0, 40.0)
+                    .is_some_and(|(editor, point)| popup_text_menu_at(&editor, point));
                 let direct_presented = direct
                     && wait_until(|| {
                         popover_menu_inside(&editor).is_some_and(|popover| popover.is_mapped())
@@ -3439,12 +3432,15 @@ mod tests {
     fn popup_text_menu_refuses_a_non_text_widget() {
         crate::gtk_test::run(|| {
             let surface = crate::gtk_test::surface();
-            assert!(!popup_text_menu(
-                gtk::Button::new().upcast_ref::<gtk::Widget>(),
-                &surface.root,
-                0.0,
-                0.0,
-            ));
+            assert!(
+                prepare_text_menu(
+                    gtk::Button::new().upcast_ref::<gtk::Widget>(),
+                    &surface.root,
+                    0.0,
+                    0.0,
+                )
+                .is_none()
+            );
         });
     }
 }
