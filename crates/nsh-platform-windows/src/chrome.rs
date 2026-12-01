@@ -44,7 +44,7 @@ use std::{
 };
 
 use nsh_core::{
-    Color, EventKind, EventPayload, ImageSource, PayloadValue, ROOT_ID,
+    Color, EventKind, EventPayload, ImageSource, NodeId, PayloadValue, ROOT_ID,
     desktop::{
         DesktopCommand, Key, MenuAction, MenuItem, MenuLabels, MenuRole, Shortcut, WindowEvent,
         WindowRequest, menu_icon,
@@ -145,10 +145,42 @@ struct Popup {
     /// The app's `Menu.popup` waits for it to close (the tray's menu is
     /// not one the app awaits).
     awaited: bool,
+    /// The edit menu this popup is, while it is open.
+    #[cfg(feature = "dev")]
+    edit: Option<EditMenu>,
 }
 
 /// What an item of a menu of the platform's own does.
 pub(crate) type Action = Rc<dyn Fn(&Rc<Surface>)>;
+
+/// The fixed role and enabled state of one edit-menu row. Its action stays
+/// on the UI thread; the development door exposes only the role and state.
+#[cfg(feature = "dev")]
+pub(crate) struct EditMenuItem {
+    pub(crate) role: Option<MenuRole>,
+    pub(crate) enabled: bool,
+    pub(crate) action: Action,
+}
+
+/// The platform edit menu open now. `input` is `Some` for an input's menu
+/// (`selection`: it opened over a selection, `secure`: a password/PIN
+/// field) and `None` for selectable text.
+#[cfg(feature = "dev")]
+pub(crate) struct EditMenu {
+    pub(crate) input: Option<NodeId>,
+    pub(crate) selection: bool,
+    pub(crate) secure: bool,
+    pub(crate) items: Vec<EditMenuItem>,
+    pub(crate) pressing: bool,
+}
+
+/// Who a platform edit menu belongs to, captured when it is built.
+#[derive(Clone, Copy)]
+pub(crate) struct EditMenuOwner {
+    pub(crate) input: Option<NodeId>,
+    pub(crate) selection: bool,
+    pub(crate) secure: bool,
+}
 
 /// A surface's chrome.
 #[derive(Default)]
@@ -176,6 +208,9 @@ pub(crate) struct Chrome {
     /// from it (`nsh test --target windows`), carried out once it closes.
     #[cfg(feature = "dev")]
     tracked_popup: RefCell<Option<Arc<[MenuItem]>>>,
+    /// The platform edit menu tracking now, with the actions its rows own.
+    #[cfg(feature = "dev")]
+    pub(crate) edit_popup: RefCell<Option<EditMenu>>,
     #[cfg(feature = "dev")]
     test_choice: Cell<Option<(u32, Option<MenuRole>)>>,
     /// The app listens to quit requests
@@ -195,6 +230,8 @@ impl Chrome {
             actions: Vec::new(),
             area: self.context_area.take(),
             awaited: true,
+            #[cfg(feature = "dev")]
+            edit: None,
         }
     }
 }
@@ -527,7 +564,38 @@ pub(crate) fn popup_actions_at(
     at: Option<(f32, f32)>,
     end: bool,
 ) {
+    popup_actions_impl(surface, items, at, end, None);
+}
+
+/// [`popup_actions`], with the input/selectable-text owner of an edit
+/// menu for the development door.
+pub(crate) fn popup_edit_menu(surface: &Surface, items: Vec<LocalItem>, owner: EditMenuOwner) {
+    popup_edit_menu_at(surface, items, None, false, owner);
+}
+
+/// [`popup_actions_at`], with the input/selectable-text owner of an edit
+/// menu for the development door.
+pub(crate) fn popup_edit_menu_at(
+    surface: &Surface,
+    items: Vec<LocalItem>,
+    at: Option<(f32, f32)>,
+    end: bool,
+    owner: EditMenuOwner,
+) {
+    popup_actions_impl(surface, items, at, end, Some(owner));
+}
+
+fn popup_actions_impl(
+    surface: &Surface,
+    items: Vec<LocalItem>,
+    at: Option<(f32, f32)>,
+    end: bool,
+    owner: Option<EditMenuOwner>,
+) {
+    let _ = owner;
     let mut actions = Vec::new();
+    #[cfg(feature = "dev")]
+    let mut edit_items = Vec::new();
     let items: Vec<MenuItem> = items
         .into_iter()
         .map(|item| match item {
@@ -538,6 +606,14 @@ pub(crate) fn popup_actions_at(
                 enabled,
                 action,
             } => {
+                #[cfg(feature = "dev")]
+                if owner.is_some() {
+                    edit_items.push(EditMenuItem {
+                        role,
+                        enabled,
+                        action: action.clone(),
+                    });
+                }
                 actions.push(action);
                 MenuItem::Action(MenuAction {
                     id: actions.len() as u32,
@@ -559,6 +635,14 @@ pub(crate) fn popup_actions_at(
             }
         })
         .collect();
+    #[cfg(feature = "dev")]
+    let edit = owner.map(|owner| EditMenu {
+        input: owner.input,
+        selection: owner.selection,
+        secure: owner.secure,
+        items: edit_items,
+        pressing: false,
+    });
     popup(
         surface,
         Popup {
@@ -568,6 +652,8 @@ pub(crate) fn popup_actions_at(
             actions,
             area: None,
             awaited: false,
+            #[cfg(feature = "dev")]
+            edit,
         },
     );
 }
@@ -585,6 +671,8 @@ pub(crate) fn popup_tray(surface: &Surface, items: Arc<[MenuItem]>, at: (f32, f3
             actions: Vec::new(),
             area: None,
             awaited: false,
+            #[cfg(feature = "dev")]
+            edit: None,
         },
     );
 }
@@ -1841,6 +1929,8 @@ pub(crate) fn show_popup(surface: &Rc<Surface>) {
         actions,
         area,
         awaited,
+        #[cfg(feature = "dev")]
+        edit,
     }) = surface.chrome.popup.borrow_mut().take()
     else {
         return;
@@ -1884,8 +1974,13 @@ pub(crate) fn show_popup(surface: &Rc<Surface>) {
             let _ = SetForegroundWindow(hwnd);
         }
         #[cfg(feature = "dev")]
-        if actions.is_empty() {
-            *surface.chrome.tracked_popup.borrow_mut() = Some(items.clone());
+        {
+            if actions.is_empty() {
+                *surface.chrome.tracked_popup.borrow_mut() = Some(items.clone());
+            }
+            if let Some(edit) = edit {
+                *surface.chrome.edit_popup.borrow_mut() = Some(edit);
+            }
         }
         let chosen = TrackPopupMenuEx(
             menu,
@@ -1907,6 +2002,7 @@ pub(crate) fn show_popup(surface: &Rc<Surface>) {
     #[cfg(feature = "dev")]
     {
         surface.chrome.tracked_popup.borrow_mut().take();
+        surface.chrome.edit_popup.borrow_mut().take();
         if let Some((id, role)) = surface.chrome.test_choice.take() {
             choose(surface, id, role, area.as_ref());
         }

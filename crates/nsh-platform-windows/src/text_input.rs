@@ -169,6 +169,13 @@ pub(crate) fn current_text(view: &crate::view::NshView) -> Option<String> {
     Some(input.text())
 }
 
+/// The input's selection or caret in ordered UTF-16 offsets (`None`: it is
+/// no input).
+#[cfg(feature = "dev")]
+pub(crate) fn selection_of(view: &crate::view::NshView) -> Option<(u32, u32)> {
+    input_of(view).map(|input| input.selection())
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {
@@ -1906,7 +1913,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
             enabled,
             action,
         };
-    crate::chrome::popup_actions_at(
+    crate::chrome::popup_edit_menu_at(
         surface,
         vec![
             item(
@@ -1955,6 +1962,11 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
         // At a corner of the field (the keyboard's menu): a right-to-left
         // layout's is its bottom-end one, which the menu opens leftwards from.
         at.is_some() && surface.mounter.try_borrow().is_ok_and(|m| m.rtl),
+        crate::chrome::EditMenuOwner {
+            input: Some(view.id()),
+            selection: selected,
+            secure,
+        },
     );
 }
 

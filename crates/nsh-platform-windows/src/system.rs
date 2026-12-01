@@ -2384,6 +2384,22 @@ pub(crate) fn clipboard_files() -> Vec<String> {
     files
 }
 
+/// The clipboard's write sequence number (`None` when Windows does not
+/// answer). It changes on every clipboard write by any process.
+#[cfg(feature = "dev")]
+pub(crate) fn clipboard_generation() -> Option<u64> {
+    // SAFETY: a plain query; zero is failure.
+    let generation = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    (generation != 0).then_some(u64::from(generation))
+}
+
+/// Whether the clipboard's Unicode text is `expected`, compared here. The
+/// clipboard text itself is not returned to the caller.
+#[cfg(feature = "dev")]
+pub(crate) fn clipboard_text_is(expected: &str) -> bool {
+    clipboard_text().is_some_and(|text| text == expected)
+}
+
 /// True when the clipboard has text.
 pub(crate) fn clipboard_has_text() -> bool {
     use windows::Win32::System::{DataExchange::IsClipboardFormatAvailable, Ole::CF_UNICODETEXT};

@@ -83,6 +83,27 @@ pub struct DevSurfaceRef<'a> {
     surface: &'a Rc<Surface>,
 }
 
+/// One item of the platform edit menu open now, reduced to its fixed role
+/// and enabled state. Custom rows have no role and project as `other`.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone)]
+pub struct DevEditMenuItem {
+    pub role: Option<nsh_core::desktop::MenuRole>,
+    pub enabled: bool,
+}
+
+/// The platform edit menu open now. `input` is `Some` for an input's menu
+/// (`selection`: it opened over a selection, `secure`: a password/PIN
+/// field) and `None` for selectable text.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone)]
+pub struct DevEditMenu {
+    pub input: Option<NodeId>,
+    pub selection: bool,
+    pub secure: bool,
+    pub items: Vec<DevEditMenuItem>,
+}
+
 #[cfg(feature = "dev")]
 impl DevSurface {
     /// The same native input driver used by platform tests.
@@ -183,6 +204,80 @@ impl DevSurfaceRef<'_> {
         let hwnd = crate::app_window::hwnd_of(self.surface, id)?;
         let focused = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         Some(focused == hwnd)
+    }
+
+    /// The input's selection or caret in ordered UTF-16 offsets.
+    pub fn input_selection(&self, id: NodeId) -> Option<(u32, u32)> {
+        let view = self.surface.mounter.borrow().views.get(&id)?;
+        crate::text_input::selection_of(&view)
+    }
+
+    /// The clipboard's write sequence number.
+    pub fn clipboard_generation(&self) -> Option<u64> {
+        crate::system::clipboard_generation()
+    }
+
+    /// Whether the clipboard's text is `expected`, compared here. The text
+    /// itself never leaves the platform process.
+    pub fn clipboard_text_is(&self, expected: &str) -> bool {
+        crate::system::clipboard_text_is(expected)
+    }
+
+    /// The platform edit menu open now, without item titles or actions.
+    pub fn edit_menu(&self) -> Option<DevEditMenu> {
+        let menu = self.surface.chrome.edit_popup.borrow();
+        let menu = menu.as_ref()?;
+        Some(DevEditMenu {
+            input: menu.input,
+            selection: menu.selection,
+            secure: menu.secure,
+            items: menu
+                .items
+                .iter()
+                .map(|item| DevEditMenuItem {
+                    role: item.role,
+                    enabled: item.enabled,
+                })
+                .collect(),
+        })
+    }
+
+    /// Presses the enabled fixed-role item of the platform edit menu open
+    /// now: the menu ends and the action its row owns runs exactly once.
+    pub fn press_edit_menu_role(&self, role: nsh_core::desktop::MenuRole) -> Result<(), String> {
+        let action = {
+            let mut slot = self.surface.chrome.edit_popup.borrow_mut();
+            let Some(menu) = slot.as_mut() else {
+                return Err("no text menu shows".to_owned());
+            };
+            if menu.pressing {
+                return Err("the text menu item is already pressed".to_owned());
+            }
+            let Some(index) = menu.items.iter().position(|item| item.role == Some(role)) else {
+                return Err("the text menu does not have the item".to_owned());
+            };
+            if !menu.items[index].enabled {
+                return Err("the text menu item is disabled".to_owned());
+            }
+            menu.pressing = true;
+            menu.items[index].action.clone()
+        };
+        // SAFETY: the UI thread owns the active menu this state tracks.
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() }.is_err() {
+            self.surface.chrome.edit_popup.borrow_mut().take();
+            return Err("the text menu did not close".to_owned());
+        }
+        action(self.surface);
+        Ok(())
+    }
+
+    /// Closes the platform edit menu open now without choosing an item.
+    pub fn close_edit_menu(&self) -> bool {
+        let Some(_menu) = self.surface.chrome.edit_popup.borrow_mut().take() else {
+            return false;
+        };
+        // SAFETY: the UI thread owns the active menu this state tracked.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() }.is_ok()
     }
 
     /// Resizes the app window `id`'s client area (`false` while it is

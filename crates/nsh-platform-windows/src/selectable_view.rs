@@ -799,7 +799,15 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, area: &NshView) {
         },
     ];
     app_items(area, &mut items);
-    crate::chrome::popup_actions(surface, items);
+    crate::chrome::popup_edit_menu(
+        surface,
+        items,
+        crate::chrome::EditMenuOwner {
+            input: None,
+            selection: false,
+            secure: false,
+        },
+    );
 }
 
 /// True when the current area of `surface` has a selection, which [`key`]
