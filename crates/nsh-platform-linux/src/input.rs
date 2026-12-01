@@ -1291,21 +1291,25 @@ fn popup_text_menu(widget: &gtk::Widget, root: &NshView, x: f32, y: f32) -> bool
     let Some(editor) = text_editor_at_or_above(widget) else {
         return false;
     };
+    let Some(point) = root.compute_point(&editor, &graphene::Point::new(x, y)) else {
+        log::debug!("linux: a text menu point did not convert to the editor");
+        return false;
+    };
     focus_native(&editor);
     if editor.activate_action("menu.popup", None).is_err() {
         log::debug!("linux: a text field's menu.popup action did not activate");
         return false;
     }
-    if let Some(point) = root.compute_point(&editor, &graphene::Point::new(x, y))
-        && let Some(popover) = popover_menu_inside(&editor)
-    {
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(
-            point.x().round() as i32,
-            point.y().round() as i32,
-            1,
-            1,
-        )));
-    }
+    let Some(popover) = popover_menu_inside(&editor) else {
+        log::debug!("linux: a text field's menu.popup action opened no popover");
+        return false;
+    };
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(
+        point.x().round() as i32,
+        point.y().round() as i32,
+        1,
+        1,
+    )));
     true
 }
 
@@ -3332,7 +3336,7 @@ mod tests {
                     },
                     MountItem::Frame {
                         id: 2,
-                        frame: frame(0.0, 0.0, 100.0, 80.0),
+                        frame: frame(20.0, 30.0, 100.0, 80.0),
                     },
                     MountItem::Input {
                         id: 2,
@@ -3343,7 +3347,7 @@ mod tests {
             let window = show(&surface);
             let input = view(&surface, 2);
             assert!(wait_until(|| input.is_mapped()));
-            simulate(&surface, Simulated::ContextMenu(10.0, 10.0));
+            simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
 
             let editor = editor_inside(input.upcast_ref()).expect("the input's editor");
             let focused = wait_until(|| {
@@ -3355,12 +3359,12 @@ mod tests {
                 shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
                 shown.is_some()
             });
-            window.destroy();
             assert!(focused, "the click focused the text field");
             assert!(presented, "the text menu popover is mapped");
             let (pointing, rect) = shown.expect("the popover").pointing_to();
             assert!(pointing, "the menu points at the click");
             assert_eq!((rect.x(), rect.y()), (10, 10));
+            window.destroy();
         });
     }
 
