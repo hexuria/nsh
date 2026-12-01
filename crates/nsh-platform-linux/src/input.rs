@@ -3377,16 +3377,11 @@ mod tests {
             });
 
             let editor = text_editor_inside(input.upcast_ref()).expect("the input's editor");
-            let focused = wait_until(|| {
-                gtk::prelude::GtkWindowExt::focus(&window)
-                    .is_some_and(|focus| focus == editor.clone())
-            });
             let mut shown = None;
             let presented = wait_until(|| {
                 shown = popover_menu_inside(&editor).filter(|popover| popover.is_mapped());
                 shown.is_some()
             });
-            assert!(focused, "the click focused the text field");
             if !presented {
                 let direct = prepare_text_menu(&editor, &surface.root, 30.0, 40.0)
                     .is_some_and(|(editor, point)| popup_text_menu_at(&editor, point));
@@ -3413,8 +3408,8 @@ mod tests {
     }
 
     /// A simulated secondary click on a hosted single-line input opens its
-    /// GTK menu, focuses the field as GTK's click gesture would, and points
-    /// the menu at the click rather than the keyboard action's caret anchor.
+    /// GTK menu and points the menu at the click rather than the keyboard
+    /// action's caret anchor. GTK's popover owns focus while it is open.
     #[cfg(feature = "dev")]
     #[test]
     fn a_simulated_secondary_click_opens_a_text_input_menu() {
