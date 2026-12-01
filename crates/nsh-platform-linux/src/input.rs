@@ -1271,9 +1271,11 @@ pub(crate) fn simulate(surface: &Rc<Surface>, action: Simulated) {
             let text_menu = if !context_menu(surface, x, y, held)
                 && let Some(hit) = pick(&root, x, y)
                 && hit.view.state().kind == ViewKind::Input
-                && let Some(native) = hit.native
             {
-                prepare_text_menu(&native, &root, x, y)
+                // GTK's own pick can stop on an input's wrapper rather than
+                // the editor inside it; the input's semantic identity is the
+                // ownership boundary, so look through its whole native tree.
+                prepare_text_menu(hit.view.upcast_ref(), &root, x, y)
             } else {
                 None
             };
@@ -1342,6 +1344,23 @@ fn text_editor_at_or_above(widget: &gtk::Widget) -> Option<gtk::Widget> {
             return Some(widget);
         }
         now = widget.parent();
+    }
+    text_editor_inside(widget)
+}
+
+/// The deepest text editor inside `widget`, where a semantic input wraps
+/// its editor in GTK widgets of its own.
+#[cfg(feature = "dev")]
+fn text_editor_inside(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut child = widget.first_child();
+    while let Some(now) = child {
+        if now.is::<gtk::Text>() || now.is::<gtk::TextView>() {
+            return Some(now);
+        }
+        if let Some(editor) = text_editor_inside(&now) {
+            return Some(editor);
+        }
+        child = now.next_sibling();
     }
     None
 }
@@ -3312,22 +3331,6 @@ mod tests {
         assert_eq!(notch(0.0), 1.0);
     }
 
-    /// The deepest text editor inside `widget`, for the hosted-input tests.
-    #[cfg(feature = "dev")]
-    fn editor_inside(widget: &gtk::Widget) -> Option<gtk::Widget> {
-        if widget.is::<gtk::Text>() || widget.is::<gtk::TextView>() {
-            return Some(widget.clone());
-        }
-        let mut child = widget.first_child();
-        while let Some(now) = child {
-            if let Some(editor) = editor_inside(&now) {
-                return Some(editor);
-            }
-            child = now.next_sibling();
-        }
-        None
-    }
-
     /// Exercises a hosted input's simulated secondary-click menu. GTK
     /// takes the tests' one thread, so the assertions stay inside `run`.
     #[cfg(feature = "dev")]
@@ -3373,7 +3376,7 @@ mod tests {
                 simulate(&surface, Simulated::ContextMenu(30.0, 40.0));
             });
 
-            let editor = editor_inside(input.upcast_ref()).expect("the input's editor");
+            let editor = text_editor_inside(input.upcast_ref()).expect("the input's editor");
             let focused = wait_until(|| {
                 gtk::prelude::GtkWindowExt::focus(&window)
                     .is_some_and(|focus| focus == editor.clone())
