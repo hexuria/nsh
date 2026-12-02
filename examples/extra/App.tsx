@@ -3,6 +3,7 @@
 // `Speech`: the button starts a session (and stops the one listening); the
 // transcript shows as it grows, then how the session ended.
 import { mount, signal, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
 import { Speech, type SpeechSession } from "nsh-extra";
 
 function Dictation() {
@@ -40,4 +41,4 @@ function Dictation() {
   );
 }
 
-mount(Dictation);
+mount(() => <Window id="main">{Dictation}</Window>);
