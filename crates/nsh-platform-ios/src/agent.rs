@@ -78,7 +78,6 @@ impl IosNative {
             key,
             held: Mutex::new(None),
         }
-        IosNative { key }
     }
 
     pub(crate) fn with_views<R: Send>(
@@ -91,19 +90,6 @@ impl IosNative {
                 window,
                 &crate::dev::MountedViews::new(view),
             )
-        })
-    }
-
-    pub(crate) fn with_views<R: Send>(
-        &self,
-        read: impl FnOnce(&UIView, &UIWindow, &dyn Fn(NodeId) -> Option<Retained<UIView>>) -> R
-        + Send,
-        read: impl FnOnce(&UIView, &UIWindow, &dyn Fn(NodeId) -> Option<Retained<UIView>>) -> R + Send,
-    ) -> Option<R> {
-        self.on_main(move |view, window| {
-            read(&view.container, window, &|id| {
-                view.with_mounter(|mounter| mounter.ui_view(id)).flatten()
-            })
         })
     }
 
