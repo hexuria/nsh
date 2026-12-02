@@ -125,9 +125,6 @@ pub(crate) struct Host {
     /// What attached to this surface when it opened, and the model it keeps.
     #[cfg(feature = "dev")]
     surface: Mutex<SurfaceAttachmentSlot>,
-    /// What attached to this surface when it opened, and the model it keeps.
-    #[cfg(feature = "dev")]
-    surface: Mutex<Option<nsh_testing::agent::SurfaceAttachment>>,
 }
 
 impl Host {
@@ -142,15 +139,6 @@ impl Host {
             .and_then(|attachment| attachment.model.clone())
     }
 
-    /// The model of the tool attached to this surface, if it asked for one.
-    #[cfg(feature = "dev")]
-    fn surface_model(&self) -> Option<Arc<nsh_testing::agent::Model>> {
-        self.surface
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|attachment| attachment.model.clone())
-    }
 
     /// The display's density: pixels per point.
     #[cfg(feature = "dev")]
@@ -499,7 +487,6 @@ impl MountSink for Sink {
         if let Some(model) = host.surface_model() {
             model.apply(&batch);
         }
-        answer_clipboard_reads(host, &batch);
         register_inline_images(host, &batch);
         let seq = host.seq.fetch_add(1, Ordering::Relaxed) + 1;
         crate::component::extract_batch_steps(host, seq, &mut batch);
@@ -767,8 +754,6 @@ extern "system" fn Java_com_longbridge_nsh_Native_create(
         test_model: Mutex::new(None),
         #[cfg(feature = "dev")]
         surface: Mutex::new(SurfaceAttachmentSlot(None)),
-        #[cfg(feature = "dev")]
-        surface: Mutex::new(None),
     });
     Box::into_raw(Box::new(host)) as jlong
 }
@@ -1231,8 +1216,6 @@ extern "system" fn Java_com_longbridge_nsh_Native_destroy(
     #[cfg(feature = "dev")]
     drop(host.surface.lock().expect("surface").0.take());
     #[cfg(feature = "dev")]
-    drop(host.surface.lock().expect("surface").take());
-    #[cfg(feature = "dev")]
     drop(host.dev.lock().expect("dev").take());
     *host.answers.lock().expect("answers") = None;
     drop(host.engine.lock().expect("engine").take());
@@ -1345,12 +1328,6 @@ extern "system" fn Java_com_longbridge_nsh_Native_connectDevServer(
         };
         let surface = crate::surface::AndroidSurface::new(host, vm.get_java_vm_pointer());
         host.surface.lock().expect("surface").0 =
-            nsh_testing::agent::surface_opened(&nsh_testing::agent::OpenedSurface::new(&surface));
-        let Ok(vm) = env.get_java_vm() else {
-            return 0;
-        };
-        let surface = crate::surface::AndroidSurface::new(host, vm.get_java_vm_pointer());
-        *host.surface.lock().expect("surface") =
             nsh_testing::agent::surface_opened(&nsh_testing::agent::OpenedSurface::new(&surface));
         let session = crate::dev::DevSession::start(host.clone(), String::from(url));
         *host.dev.lock().expect("dev") = session;
