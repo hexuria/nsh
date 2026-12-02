@@ -301,6 +301,7 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
     // since the field's own highlight is transparent (its glyphs do not
     // sit on the cells, so a native highlight would lie).
     let selection = signal(Selection::default());
+    let selection_seen = signal(false);
     cx.methods(OtpInputApi { field: field_ref });
 
     // A code the app sets (or the own one) is the code edits apply to and
@@ -336,6 +337,7 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         focused,
         blink,
         selection,
+        selection_seen,
         terminal: crate::terminal::is_terminal(),
         frames: signal(Vec::new()),
     };
@@ -380,15 +382,23 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         } else if next != before {
             // The binding's last value differs: setting it sends it.
             field.set(next.clone());
+            selection_seen.set(true);
+            selection.set(Selection {
+                start: utf16_len(&next),
+                end: utf16_len(&next),
+            });
             field_ref.set_selection(utf16_len(&next), utf16_len(&next));
         } else {
             // The binding's last value is the code already (the edit
             // changed nothing): the field's text goes there first, then
             // back, in a run of its own, so the field gets the code.
             field.set(text.to_owned());
+            let end = utf16_len(&next);
             let task = spawn(async move {
                 field.set(next.clone());
-                field_ref.set_selection(utf16_len(&next), utf16_len(&next));
+                selection_seen.set(true);
+                selection.set(Selection { start: end, end });
+                field_ref.set_selection(end, end);
             });
             correction.replace(Some(task));
         }
@@ -405,7 +415,7 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
     // width): on the cell that takes the next digit, where it goes.
     let group_frames = signal(Vec::new());
     let sink = computed(move || {
-        let ix = parts.active();
+        let ix = parts.caret_cell();
         let cell = parts
             .frames
             .with(|f: &Vec<Bounds<Points>>| f.get(ix).copied())?;
@@ -515,6 +525,11 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         if position == reported.start {
             return;
         }
+        selection_seen.set(true);
+        selection.set(Selection {
+            start: position,
+            end: position,
+        });
         field_ref.set_selection(position, position);
     };
 
@@ -540,6 +555,8 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         let len = utf16_len(&field.get_untracked());
         if len > 0 {
             long_pressed.replace(true);
+            selection_seen.set(true);
+            selection.set(Selection { start: 0, end: len });
             field_ref.set_selection(0, len);
         }
     };
@@ -627,12 +644,16 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                     last_click.set((f64::NEG_INFINITY, 0.0));
                     anchor.set(None);
                     let end = utf16_len(&field.get_untracked());
+                    selection_seen.set(true);
+                    selection.set(Selection { start: 0, end });
                     field_ref.set_selection(0, end);
                     return;
                 }
                 last_click.set((now, x));
                 if let Some(position) = caret_for(x) {
                     anchor.set(Some(position));
+                    selection_seen.set(true);
+                    selection.set(Selection { start: position, end: position });
                     field_ref.set_selection(position, position);
                 }
             })
@@ -645,6 +666,8 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                 // there, as a drag does everywhere.
                 if let Some(to) = caret_for(x) {
                     let (start, end) = drag_selection(from, to);
+                    selection_seen.set(true);
+                    selection.set(Selection { start, end });
                     field_ref.set_selection(start, end);
                 }
             })
@@ -699,6 +722,7 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                 .value(move || field.get())
                 .on_change(move |text: &str| changed(text))
                 .on_selection_change(move |reported: &Selection| {
+                    selection_seen.set(true);
                     selection.set(*reported);
                     // The caret is the user's own, wherever they put it:
                     // a selection is theirs for the edit menu, and a caret
@@ -757,6 +781,7 @@ struct Cells {
     focused: Signal<bool>,
     blink: Blink,
     selection: Signal<Selection>,
+    selection_seen: Signal<bool>,
     /// In a terminal: the cells' frames (in their group), for its cursor.
     terminal: bool,
     frames: Signal<Vec<Bounds<Points>>>,
@@ -776,14 +801,32 @@ fn put(frames: Signal<Vec<Bounds<Points>>>, ix: usize, bounds: Bounds<Points>) {
 }
 
 impl Cells {
-    /// The cell that takes the next digit (`gpui-component`'s `cursor_ix`).
-    fn active(self) -> usize {
+    /// The cell the next digit lands in. A bare caret is an insertion
+    /// point: position 3 puts the next digit in cell 3, even when typing
+    /// in the middle shifts the digits behind it right. A selection is
+    /// replaced from its first cell. Before the platform reports the
+    /// selection the end-focused fallback keeps the old empty-cell
+    /// behaviour.
+    fn caret_cell(self) -> usize {
         let length = self.length.get() as usize;
-        self.code
-            .get()
-            .chars()
-            .count()
-            .min(length.saturating_sub(1))
+        if !self.selection_seen.get() {
+            return self
+                .code
+                .get()
+                .chars()
+                .count()
+                .min(length.saturating_sub(1));
+        }
+        (self.selection.get().start as usize).min(length.saturating_sub(1))
+    }
+
+    /// Whether the drawn caret shows in a cell: a selection is already
+    /// drawn, and a caret inside it would say the wrong thing.
+    fn caret_visible(self) -> bool {
+        !self.terminal
+            && self.focused.get()
+            && (!self.selection_seen.get()
+                || self.selection.get().start == self.selection.get().end)
     }
 
     /// Whether the field's selection covers cell `ix`: one unit of it per
@@ -806,7 +849,7 @@ impl Cells {
         view()
             .on_layout(move |b: &Bounds<Points>| put(frames, ix, *b))
             .project_focused(move || {
-                self.focused.get() && !self.disabled.get() && self.active() == ix
+                self.focused.get() && !self.disabled.get() && self.caret_cell() == ix
             })
             .project_disabled(self.disabled)
             .project_data("filled", move || digit().is_some())
@@ -854,21 +897,40 @@ impl Cells {
                                 .into_element(),
                         );
                     }
-                    // Mounted while the cell takes the next digit; it
-                    // blinks natively.
-                    Some(
-                        when(
-                            move || !self.terminal && self.focused.get() && self.active() == ix,
-                            move || {
+                    // The platform draws the caret over the cell below,
+                    // whether the cell is empty or typing here will shift
+                    // its digit right.
+                    None
+                }),
+            )
+            .child(
+                // Mounted over the cell the next digit lands in; it
+                // blinks natively. This is its own absolutely-positioned
+                // layer so a digit already in the cell does not push it
+                // aside before the insertion shifts that digit right.
+                when(
+                    move || self.caret_visible() && self.caret_cell() == ix,
+                    move || {
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .flex_row()
+                            .items_center()
+                            .style_with(move |s| {
+                                if digit().is_some() {
+                                    s.justify_start().pl(px(4.0))
+                                } else {
+                                    s.justify_center()
+                                }
+                            })
+                            .child(
                                 view()
                                     .app_class(self.caret_class)
                                     .inline_style(self.caret_style)
-                                    .bind_opacity(&self.blink.opacity)
-                            },
-                        )
-                        .into_element(),
-                    )
-                }),
+                                    .bind_opacity(&self.blink.opacity),
+                            )
+                    },
+                ),
             )
             .into_element()
     }

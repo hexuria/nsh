@@ -1118,6 +1118,67 @@ fn a_click_on_a_cell_places_the_caret_there_on_the_desktop() {
     }
 }
 
+/// The color the caret test gives its caret through `caret_class`.
+const CARET: Color = Color(0x0303_03ff);
+
+/// A code whose caret is marked by an otherwise-unused background color.
+#[component]
+fn CaretMarked() -> impl IntoElement {
+    view().child(
+        view().test_id("otp").child(
+            sized(otp_input())
+                .length(6u32)
+                .caret_class("w-1 h-4 bg-[#030303]")
+                .accessibility_label("Code"),
+        ),
+    )
+}
+
+/// [`CaretMarked`], and which views its latest styles mark as the caret.
+fn start_caret_marked() -> (Headless, Arc<Mutex<HashMap<NodeId, bool>>>) {
+    let mut app = start_desktop::<CaretMarked>();
+    let styles = Arc::new(Mutex::new(HashMap::new()));
+    let seen = styles.clone();
+    app.observe(move |_, batch| {
+        let mut seen = seen.lock().unwrap();
+        for item in &batch.items {
+            match item {
+                MountItem::ViewStyle { id, style } => {
+                    seen.insert(*id, style.background_color == CARET);
+                }
+                MountItem::Delete { id } => {
+                    seen.remove(id);
+                }
+                _ => {}
+            }
+        }
+    });
+    (app, styles)
+}
+
+/// After a click in the middle the drawn caret is in the cell the next
+/// digit lands in, not in the first empty cell at the end of the code.
+#[test]
+fn a_middle_click_draws_the_caret_in_the_cell_the_next_digit_lands_in() {
+    let (mut app, styles) = start_caret_marked();
+    app.type_text("id:otp", "12345").unwrap();
+    app.press_at("label:Code", Point::new(px(55.0), px(20.0)))
+        .unwrap();
+    app.wait(Duration::from_millis(80)).unwrap();
+    let caret: Vec<_> = styles
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, marked)| **marked)
+        .filter_map(|(id, _)| app.screen().bounds_in_root(*id))
+        .collect();
+    assert_eq!(caret.len(), 1, "one drawn caret: {caret:?}");
+    let input = app.screen().bounds_in_root(app.screen().id("label:Code").unwrap()).unwrap();
+    let center = caret[0].origin.x.0 + caret[0].size.width.0 / 2.0;
+    let cell = ((center - input.origin.x.0) / 30.0 - 0.5).round() as usize;
+    assert_eq!(cell, 2, "the tap at x 55 places the caret in cell 2");
+}
+
 /// A click's caret is where Backspace acts on the desktop: caret after
 /// the second digit, one Backspace removes the second digit, not the
 /// last.
