@@ -48,7 +48,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let Some(control) = control else { return };
     // A window handle is an address the other thread only hands to the
     // dialog as its owner.
-    let owner = surface.hwnd().0 as isize;
+    let owner = dialog_owner(surface).0 as isize;
     let request = request.clone();
     let spawned = std::thread::Builder::new()
         .name("nsh-paths".into())
@@ -60,6 +60,27 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     if let Err(e) = spawned {
         log::warn!("cannot carry out a file request: {e}");
     }
+}
+
+/// The window a dialog for `surface`'s request is owned by: the app's own
+/// window with the keyboard, the one the person just acted in, else the
+/// surface's window. A second window's code can run in the first window's
+/// core (a print preview's Save as PDF), so its requests come through the
+/// first window's surface: owned by that window, the dialog brought it
+/// forward over the window the person was in and could open hidden behind
+/// it. Owned by the window in front, it opens over that window and keeps it
+/// in front.
+fn dialog_owner(surface: &Surface) -> HWND {
+    let front = crate::window::foreground();
+    let ours = !front.is_invalid() && crate::window::surface_of(front).is_some();
+    owner_of(front, ours, surface.hwnd())
+}
+
+/// The owner rule: the dialog goes to the window in front when it is one
+/// of the app's own (valid and of a surface), else to the surface's own
+/// window. Free-standing for the tests: the truth table is the contract.
+fn owner_of(front: HWND, front_is_ours: bool, surface: HWND) -> HWND {
+    if front_is_ours { front } else { surface }
 }
 
 /// Runs `f` in a single-threaded COM apartment of this thread.
@@ -193,7 +214,7 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
     let Some(control) = control else { return };
     // A window handle is an address the other thread only hands to the
     // dialog as its owner.
-    let owner = surface.hwnd().0 as isize;
+    let owner = dialog_owner(surface).0 as isize;
     let request = request.clone();
     let spawned = std::thread::Builder::new()
         .name("nsh-picker".into())
@@ -332,4 +353,22 @@ fn trash(path: &Path) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The dialog-owner truth table: a front window that is the app's own
+    /// owns the dialog; anything else (no foreground window, a window of
+    /// another app, an invalid handle) leaves it to the surface's window.
+    /// The regression this pins is the choice itself: the dialog must not
+    /// follow a foreign foreground window behind which it could open
+    /// hidden, and must not miss the window the person is in.
+    #[test]
+    fn the_front_window_owns_the_dialog_only_when_it_is_the_apps_own() {
+        use windows::Win32::Foundation::HWND;
+        let front = HWND(0x1000 as *mut _);
+        let surface = HWND(0x2000 as *mut _);
+        assert_eq!(super::owner_of(front, true, surface), front);
+        assert_eq!(super::owner_of(front, false, surface), surface);
+    }
 }
