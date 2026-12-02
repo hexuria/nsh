@@ -85,13 +85,18 @@ impl MountSink for ChannelSink {
 }
 
 /// Where tests make their files: `TMPDIR`, or `~/.cache/nsh-benchs-test-tmp`
-/// where none is set (CI's runners), never `/tmp`.
+/// where none is set (CI's runners), never `/tmp`. Windows has no `HOME` in
+/// CI: the user's own temporary directory is the same isolated fallback.
 fn temporary_root() -> std::path::PathBuf {
     let root = std::env::var_os("TMPDIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-                .join(".cache/nsh-benchs-test-tmp")
+            if cfg!(windows) {
+                std::env::temp_dir().join("nsh-benchs-test-tmp")
+            } else {
+                std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+                    .join(".cache/nsh-benchs-test-tmp")
+            }
         });
     assert!(root.is_absolute() && !root.starts_with("/tmp"));
     root

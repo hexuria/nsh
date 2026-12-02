@@ -2925,7 +2925,7 @@ final class Mounter {
             case 50:
                 if (v instanceof InputBox) ((InputBox) v).closeEditMenu();
                 break;
-            case 62: {
+            case 65: {
                 // ref.clearSelection(): the selection of the selectable view
                 // v is, is in or holds.
                 SelectableView area = selectedArea;

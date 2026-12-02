@@ -32,50 +32,63 @@ mod app {
     pub fn Card() -> impl IntoElement {
         let skip = signal(true);
         let blur = signal(true);
-        let win = window::current_window();
-        let close = win.clone();
-        // The root draws nothing: only the card shows.
-        view().flex_1().p_4().child(
-            view()
-                .flex_1()
-                .gap_3()
-                .p_4()
-                .rounded(px(16.0))
-                .bg(Color(0x1e1e_2ecc))
-                .windows_backdrop(move || blur.get().then(nsh_core::WindowsBackdrop::default))
-                .window_drag(true)
-                .child(
-                    text("Transparent window")
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(Color(0xffff_ffff)),
-                )
-                .child(
-                    text(move || {
-                        if skip.get() {
-                            "Not in the taskbar. Drag me anywhere."
-                        } else {
-                            "In the taskbar. Drag me anywhere."
-                        }
-                    })
-                    .text_color(Color(0xffff_ffb3)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(action("Toggle blur", move || {
-                            blur.set(!blur.get_untracked())
-                        }))
-                        .child(action("Toggle taskbar", move || {
-                            let next = !skip.get_untracked();
-                            skip.set(next);
-                            let mut attributes = nsh_core::desktop::WindowAttributes::default();
-                            attributes.taskbar = Some(!next);
-                            win.set(attributes);
-                        }))
-                        .child(action("Close", move || close.close())),
-                ),
-        )
+        let mut attributes = WindowAttributes::default();
+        attributes.transparent = Some(true);
+        attributes.taskbar = Some(false);
+        let content = move || {
+            let win = desktop::current_window();
+            let close = win.clone();
+            // Draws the card alone: the window is transparent where nothing
+            // is drawn, so the desktop shows around its rounded corners.
+            view().flex_1().p_4().child(
+                view()
+                    .flex_1()
+                    .gap_3()
+                    .p_4()
+                    .rounded(px(16.0))
+                    .bg(Color(0x1e1e_2e80))
+                    .windows_backdrop(move || blur.get().then(WindowsBackdrop::default))
+                    .window_drag(true)
+                    .child(
+                        text("Transparent window")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Color(0xffff_ffff)),
+                    )
+                    .child(
+                        text(move || {
+                            if skip.get() {
+                                "Not in the taskbar. Drag me anywhere."
+                            } else {
+                                "In the taskbar. Drag me anywhere."
+                            }
+                        })
+                        .text_color(Color(0xffff_ffb3)),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .child(action("Toggle blur", move || {
+                                blur.set(!blur.get_untracked())
+                            }))
+                            .child(action("Toggle taskbar", move || {
+                                let next = !skip.get_untracked();
+                                skip.set(next);
+                                let mut attributes = WindowAttributes::default();
+                                attributes.taskbar = Some(!next);
+                                win.set(attributes);
+                            }))
+                            .child(action("Close", move || close.close())),
+                    ),
+            )
+        };
+        // The app host is invisible: the app declares the window it shows.
+        desktop::window()
+            .id("main")
+            .title("Transparent")
+            .default_size(size(px(360.0), px(200.0)))
+            .attributes(attributes)
+            .content(content)
     }
 }
 
