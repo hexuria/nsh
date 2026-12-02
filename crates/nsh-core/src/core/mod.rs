@@ -70,6 +70,21 @@ use crate::{
 /// id -> key indirection on hot paths.
 type Key = u32;
 
+/// Queues a selection for `id` as platforms receive it: the public
+/// [`Command::SetSelection`] (what only watches the mount stream reads it),
+/// then the [`Command::SetSelectionAt`] the platforms carry out, with the edit
+/// count it was written against.
+fn push_selection(
+    commands: &mut Vec<(NodeId, Command)>,
+    id: NodeId,
+    start: u32,
+    end: u32,
+    count: u32,
+) {
+    commands.push((id, Command::SetSelection { start, end }));
+    commands.push((id, Command::SetSelectionAt { start, end, count }));
+}
+
 /// A raw text run with no node of its own ([`Core::runs`]).
 struct Run {
     text: String,
@@ -3259,8 +3274,23 @@ impl<M: TextEngine> Core<M> {
                 Ok(())
             }
             Op::Command { id, command } => {
-                self.key(id)?;
-                self.commands.push((id, command));
+                let key = self.key(id)?;
+                // A selection written against the text the writer last saw
+                // is stale the moment the user edits again: it goes with
+                // the input's edit count, as a value does.
+                match command {
+                    // The count is always the core's own.
+                    Command::SetSelection { start, end }
+                    | Command::SetSelectionAt { start, end, .. } => {
+                        let count = self.nodes[key as usize]
+                            .input
+                            .as_ref()
+                            .map(|input| input.count)
+                            .unwrap_or(0);
+                        push_selection(&mut self.commands, id, start, end, count);
+                    }
+                    command => self.commands.push((id, command)),
+                }
                 Ok(())
             }
         }
@@ -7114,6 +7144,16 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::VIEW_PROPS;
                 }
             }
+            Prop::SecondaryPressThrough(value) => {
+                // A view prop, though only inputs read it: the hosts decide
+                // with it where they read `pointerEvents`, in the views'
+                // props, while picking.
+                let props = node.props.get_or_insert_default();
+                if props.secondary_press_through != value {
+                    props.secondary_press_through = value;
+                    flags |= dirty::VIEW_PROPS;
+                }
+            }
             Prop::Accessibility(prop) => {
                 // A label changing on mounted props goes alone: it is
                 // the one that follows app state (a count, a value).
@@ -7548,8 +7588,8 @@ impl<M: TextEngine> Core<M> {
                     Prop::Selection(start, end) => {
                         // Applied after the batch's value.
                         let id = node.id;
-                        self.commands
-                            .push((id, Command::SetSelection { start, end }));
+                        let count = input.count;
+                        push_selection(&mut self.commands, id, start, end, count);
                         return Ok(());
                     }
                     _ => return Ok(()),

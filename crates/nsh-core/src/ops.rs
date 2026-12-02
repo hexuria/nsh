@@ -3020,14 +3020,31 @@ pub enum Command {
     #[doc(hidden)]
     CancelPress,
     /// Select a range of an input (UTF-16 units; equal for a caret).
-    /// Platforms drop it when the same batch brought the input a value
-    /// they dropped as stale (`MountItem::InputValue`'s `count`): its
-    /// offsets are for the text JS had, not for what the user typed since.
+    ///
+    /// Platforms do not carry this one out: the core follows every one
+    /// with a [`Command::SetSelectionAt`] for the same view, which they do.
+    /// It stays in the mount stream for what only watches it. Code that
+    /// writes mount items itself, not through the core, must send the pair
+    /// too, or no platform moves the selection.
     SetSelection {
         /// Start.
         start: u32,
         /// End.
         end: u32,
+    },
+    /// The [`Command::SetSelection`] before it as platforms apply it, with
+    /// the input's edit count the selection was written against: the
+    /// platform drops it when the user edited since, as with a value. Only
+    /// the core makes it (a separate variant so the public one keeps its
+    /// shape).
+    #[doc(hidden)]
+    SetSelectionAt {
+        /// Start.
+        start: u32,
+        /// End.
+        end: u32,
+        /// The input's edit count when the selection was written.
+        count: u32,
     },
     /// Insert text into an input in place of its selection, as the user's
     /// edit: the input's `maxLength` and line rules apply, `onChangeText`
@@ -3873,6 +3890,14 @@ pub enum Prop {
     /// An input's caret (Rust components; TS sets the `caretColor` style
     /// key or `caret-*`).
     CaretColor(Option<Color>),
+    /// An input takes a secondary press (a right click, a Control-click)
+    /// on the desktops although the pointer does not reach it
+    /// (`pointerEvents: none` on it or a view around it), and opens its own
+    /// edit menu ([`crate::ViewProps::secondary_press_through`]). Set by
+    /// components (`Input::secondary_press_through`), never by JS; an
+    /// element no longer setting it goes back to false.
+    #[prop(reset = Prop::SecondaryPressThrough(false))]
+    SecondaryPressThrough(bool),
     /// `autoComplete` (iOS: also `textContentType`): what an input holds, for
     /// autofill (React Native's values, e.g. "username", "current-password",
     /// "new-password", "one-time-code", "email", "tel", "postal-code", "cc-number",

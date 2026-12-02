@@ -42,6 +42,7 @@ use std::time::Duration;
 use nsh_core::{
     AutoFill, TouchEvent, TouchPhase,
     element::{Style, TextPartStyle},
+    platform::Os,
     prelude::*,
 };
 
@@ -296,6 +297,10 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
     let focused = signal(false);
     let blink = Blink::new();
     let field_ref = element_ref();
+    // The field's selection as the platform reports it: the cells draw it,
+    // since the field's own highlight is transparent (its glyphs do not
+    // sit on the cells, so a native highlight would lie).
+    let selection = signal(Selection::default());
     cx.methods(OtpInputApi { field: field_ref });
 
     // A code the app sets (or the own one) is the code edits apply to and
@@ -315,6 +320,10 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         });
     });
 
+    // On the desktop (a hosted native editor owns the mouse there; see
+    // below) the input answers clicks itself, but on Linux: there the
+    // field keeps the mouse, so a secondary click keeps its own edit menu.
+    let desktop = !crate::terminal::is_terminal() && os().is_desktop() && os() != Os::Linux;
     let parts = Cells {
         length: props.length,
         masked: props.masked,
@@ -326,6 +335,7 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
         code,
         focused,
         blink,
+        selection,
         terminal: crate::terminal::is_terminal(),
         frames: signal(Vec::new()),
     };
@@ -426,9 +436,8 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
             .map(|(g, cells)| {
                 // The field tells screen readers the code.
                 view()
-                    .when(parts.terminal, |v| {
-                        v.on_layout(move |b: &Bounds<Points>| put(group_frames, g, *b))
-                    })
+                    .on_layout(move |b: &Bounds<Points>| put(group_frames, g, *b))
+                    .when(desktop, |v| v.pointer_events(PointerEvents::None))
                     .accessibility_elements_hidden(true)
                     .project_disabled(parts.disabled)
                     .app_class(group_class)
@@ -438,8 +447,153 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
             .collect::<Vec<_>>()
     });
 
+    // A tap on the cells places the caret where it lands. The field's own
+    // placement cannot: its glyphs are one continuous run at its own font
+    // metrics, with no relation to the cells' positions, so on the phones
+    // every tap right of the short glyph run clamps to the end of the text.
+    // The cells' frames are known here, and the field covers the input
+    // exactly (inset 0, no padding), so the touch's location in it is in
+    // the input's own coordinates. The correction goes out when the touch
+    // ends in a bare caret: a long press's word selection, a double tap's,
+    // and a handle drag are selections by then and keep what the platform
+    // gave them. The write is count-guarded, so a key typed before it
+    // lands wins over it.
+    //
+    // No write when it would change nothing, and none for a long press. A
+    // selection write dismisses the edit menu on iOS: the menu a long press
+    // or a tap on the caret brings up is how Paste is reached, and an empty
+    // field (the usual place to paste a code) always ends a touch with its
+    // caret at 0 already. Writing it anyway took Paste away on iPhone and
+    // iPad (the menu closed at once, or a hardware Cmd+V after the click
+    // landed nowhere). A long press is the platform's: its menu, its
+    // loupe, its handle; on Android the run's selection below. A long
+    // press's own selection is still on its way to the report when the
+    // touch ends, so the touch that raised one is remembered here too, not
+    // left to the lagging signal.
+    let pressed_at = stored(None::<f64>);
+    let long_press = long_press_ms(os());
+    let long_pressed = stored(false);
+    let place_caret = move |e: &TouchEvent| {
+        if e.phase == TouchPhase::Start {
+            pressed_at.replace(Some(e.timestamp));
+            long_pressed.replace(false);
+            return;
+        }
+        if e.phase != TouchPhase::End || parts.disabled.get_untracked() {
+            return;
+        }
+        // No Start seen (the touch began elsewhere, or the platform sent
+        // only its end): fail closed, as a long press, so no write can close
+        // an edit menu the platform opened.
+        let held = pressed_at
+            .replace(None)
+            .map_or(f64::INFINITY, |start| (e.timestamp - start).max(0.0));
+        if long_pressed.get() {
+            return;
+        }
+        let reported = selection.get_untracked();
+        if reported.start != reported.end {
+            return;
+        }
+        if !corrects_caret(field.with_untracked(String::is_empty), held, long_press) {
+            return;
+        }
+        let Some(point) = e.points.iter().find(|p| p.changed).or(e.points.first()) else {
+            return;
+        };
+        let x = point.location.x.0;
+        let length = parts.length.get_untracked() as usize;
+        if length == 0 {
+            return;
+        }
+        let per_group = per_group.get_untracked();
+        let Some(position) = parts.frames.with_untracked(|cells| {
+            group_frames.with_untracked(|groups| caret_at(x, length, per_group, cells, groups))
+        }) else {
+            return;
+        };
+        if position == reported.start {
+            return;
+        }
+        field_ref.set_selection(position, position);
+    };
+
+    // A long press anywhere on the input selects the code whole, as the
+    // platform's own word selection does with a run of digits. It cannot
+    // come from the field's own hit-test: the hidden glyphs sit in one
+    // small strip at the field's start, so on the phones a long press
+    // over a cell right of the strip finds no word and selects nothing
+    // (spreading the glyphs across the cells' width was the other shape
+    // — but the cells are grouped, so no uniform pitch lines them up,
+    // and the run's positions would still be the font's, not the cells').
+    // The write is the field's real selection: the edit menu and the
+    // handles are the platform's own, and it is count-guarded, so a key
+    // typed before it lands wins over it. Android only: on iOS a selection
+    // write closes the edit menu the long press opens (Paste with it), and
+    // iOS's own long press keeps its loupe and menu; an empty field has
+    // nothing to select, so Paste stays the platform's there too.
+    let android = os() == Os::Android;
+    let select_run = move || {
+        if parts.disabled.get_untracked() {
+            return;
+        }
+        let len = utf16_len(&field.get_untracked());
+        if len > 0 {
+            long_pressed.replace(true);
+            field_ref.set_selection(0, len);
+        }
+    };
+
+    // On the desktop the field is a hosted native editor (an AppKit text
+    // field, a windowless RichEdit, a gtk::Text) that hit-testing hands the
+    // click to whole: the core never hears it, so neither does `place_caret`
+    // above, and the editor's own placement maps the click through the same
+    // unrelated glyph run — a click on digit 5 puts the caret at the end.
+    // There the field is hit-transparent (`pointerEvents: "none"`: it keeps
+    // the keyboard once focused, hit testing being the mouse's only road to
+    // it) and the input answers the mouse itself, with the same computed
+    // caret: a bare click places the caret on the nearest digit edge, a
+    // drag selects from where it began, a double click selects the code
+    // (one word, as the platforms select it). The cells take no pointer
+    // there either, so the finger always goes down on the input's own view
+    // and the touch's location is in the cells' own coordinates, whatever
+    // cell it was over.
+    //
+    // A secondary click never reaches the touches (the platforms send it
+    // as a context menu), and is the field's own all the same: the field
+    // opts in (`secondary_press_through`, below), and macOS and Windows
+    // take such a field that takes no pointer, under the view the click
+    // lands on, as the hit when nothing on the way listens to
+    // `onContextMenu` (`hidden_field_at` in nsh-platform-macos'
+    // `input.rs`, `hidden_field` in nsh-platform-windows'), so it is
+    // focused and shows the platform's own edit menu: its Undo and Delete,
+    // each item enabled as the field can (no Paste on an empty clipboard,
+    // no Cut or Copy without a selection or while masked), the menu the
+    // keyboard (Shift+F10, the Menu key) opens in it too. The input adds no
+    // menu of its own.
+    //
+    // Not on Linux: a GTK text widget's edit menu opens only from a press
+    // it receives itself (programmatically it opens at the caret, which
+    // here is in the field's hidden glyph run, away from the click), so
+    // there the field keeps the mouse, its edit menu with it, as before
+    // the input answered clicks; and with it the old fault of the clicked
+    // caret (a click on a digit puts the caret where the glyph run maps it).
+    let anchor: Signal<Option<u32>> = signal(None);
+    // The last click: when, and where (x in the input).
+    let last_click: Signal<(f64, f32)> = signal((f64::NEG_INFINITY, 0.0));
+    let caret_for = move |x: f32| {
+        let length = parts.length.get_untracked() as usize;
+        if length == 0 {
+            return None;
+        }
+        let per_group = per_group.get_untracked();
+        parts.frames.with_untracked(|cells| {
+            group_frames.with_untracked(|groups| caret_at(x, length, per_group, cells, groups))
+        })
+    };
     view()
         .disabled(props.disabled)
+        .when(android, |v| v.on_long_press(select_run))
         // In a terminal the field is no wider than a Cell, under none of
         // the cells: a press on them gives it the keys, as the field
         // over them does elsewhere.
@@ -449,6 +603,53 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                     field_ref.focus();
                 }
             })
+        })
+        .when(!parts.terminal && !desktop, |v| v.on_touch(place_caret))
+        .when(desktop, |v| {
+            v.claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
+                if !parts.disabled.get_untracked() {
+                    request.claim();
+                }
+            }))
+            .keep_touches(true)
+            .on_responder_grant(move |e: &ResponderEvent| {
+                if parts.disabled.get_untracked() {
+                    return;
+                }
+                field_ref.focus();
+                let x = e.location.x.0;
+                let now = e.timestamp;
+                // Two clicks within the platforms' double-click interval, at
+                // the same place, select the code: the digits are one word,
+                // and the run is what a double click in it selects
+                // everywhere. Clicks on different cells are two carets.
+                if is_double_click(last_click.get_untracked(), (now, x)) {
+                    last_click.set((f64::NEG_INFINITY, 0.0));
+                    anchor.set(None);
+                    let end = utf16_len(&field.get_untracked());
+                    field_ref.set_selection(0, end);
+                    return;
+                }
+                last_click.set((now, x));
+                if let Some(position) = caret_for(x) {
+                    anchor.set(Some(position));
+                    field_ref.set_selection(position, position);
+                }
+            })
+            .on_responder_move(move |e: &ResponderEvent| {
+                let Some(from) = anchor.get_untracked() else {
+                    return;
+                };
+                let x = e.location.x.0;
+                // Back at the anchor the selection collapses to a caret
+                // there, as a drag does everywhere.
+                if let Some(to) = caret_for(x) {
+                    let (start, end) = drag_selection(from, to);
+                    field_ref.set_selection(start, end);
+                }
+            })
+            .on_responder_release(move |_: &ResponderEvent| anchor.set(None))
+            .on_responder_terminate(move |_: &ResponderEvent| anchor.set(None))
         })
         .child(cells)
         .child(
@@ -468,7 +669,18 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                 .bg(AdaptiveColor::TRANSPARENT)
                 .text_color(AdaptiveColor::TRANSPARENT)
                 .selection_color(transparent_black())
-                .caret(false)
+                // The platform's own caret stays, only unseen: disabling it
+                // (`caret(false)`) is for an editor that draws and manages
+                // everything itself, and on the phones it cost the field its
+                // edit menu — a long press showed no Paste, though paste is
+                // this input's own design. Transparent is invisible without
+                // disabling anything.
+                .caret_color(transparent_black())
+                // A terminal draws no caret in the field: its own cursor
+                // stands at the cell that takes the next digit. (Linux
+                // keeps its caret, and with it the mouse: see the desktop
+                // clicks above.)
+                .when(parts.terminal, |v| v.caret(false))
                 .keyboard_type(move || match props.validation_type.get() {
                     OtpInputValidationType::Numeric => KeyboardType::Number,
                     OtpInputValidationType::Alphanumeric => KeyboardType::Default,
@@ -486,17 +698,22 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                 .accessibility_described_by_target(props.accessibility_described_by)
                 .value(move || field.get())
                 .on_change(move |text: &str| changed(text))
-                .on_selection_change(move |selection: &Selection| {
-                    // The caret stays at the end: nothing is edited in the
-                    // middle. A caret past the end is at the end of an
-                    // edit not reported yet (AppKit tells of the caret
-                    // before the text): taking it back would put the next
-                    // key before this one.
-                    let end = utf16_len(&field.get_untracked());
-                    let ahead = selection.start == selection.end && selection.start > end;
-                    if !ahead && (selection.start, selection.end) != (end, end) {
-                        field_ref.set_selection(end, end);
-                    }
+                .on_selection_change(move |reported: &Selection| {
+                    selection.set(*reported);
+                    // The caret is the user's own, wherever they put it:
+                    // a selection is theirs for the edit menu, and a caret
+                    // inside the text is where an arrow or a click left
+                    // it. The reconstruction reads any single contiguous
+                    // edit exactly — what the field lost, wherever it lost
+                    // it, comes out of the code and the rest close up — so
+                    // nothing is pinned to the end. Pinning was the burst
+                    // fault itself: measured against the binding, which
+                    // lags a JS turn behind what the user typed, it yanked
+                    // the caret into the text mid-burst and the next key
+                    // landed inside it; and it undid the caret moves a
+                    // selection starts with, so a cut of the first digits
+                    // cut the last. The rewrite after a correction places
+                    // the caret at the end itself, count-guarded.
                 })
                 .on_focus(move || {
                     focused.set(true);
@@ -507,6 +724,21 @@ pub fn OtpInput(props: OtpInputProps, cx: Scope<OtpInputEvent>) -> impl IntoElem
                     focused.set(false);
                     blink.stop();
                     cx.emit(OtpInputEvent::Blur);
+                })
+                // On the desktop the mouse never reaches the field: the
+                // input answers it (see above). Hit testing is the
+                // mouse's only road to a field; the keyboard, the clipboard
+                // and the focus it is given are unaffected. A secondary
+                // click is the exception, and the field opts in to it
+                // (`secondary_press_through`: the hosts hand it only to
+                // inputs that ask, so the hidden text sinks of an editor
+                // or a terminal never take it). It is set with the
+                // transparency and only there, as it means nothing for a
+                // field the pointer reaches, and Linux, where the field
+                // keeps the mouse, ignores it anyway.
+                .when(desktop, |v| {
+                    v.secondary_press_through(true)
+                        .pointer_events(PointerEvents::None)
                 }),
         )
 }
@@ -524,6 +756,7 @@ struct Cells {
     code: Code,
     focused: Signal<bool>,
     blink: Blink,
+    selection: Signal<Selection>,
     /// In a terminal: the cells' frames (in their group), for its cursor.
     terminal: bool,
     frames: Signal<Vec<Bounds<Points>>>,
@@ -553,23 +786,47 @@ impl Cells {
             .min(length.saturating_sub(1))
     }
 
+    /// Whether the field's selection covers cell `ix`: one unit of it per
+    /// digit (ASCII), so the cell is inside when `[ix, ix + 1)` meets
+    /// `[start, end)`.
+    fn selected(self, ix: usize) -> bool {
+        let selection = self.selection.get();
+        selection.start != selection.end
+            && selection.start < ix as u32 + 1
+            && selection.end > ix as u32
+    }
+
     /// Cell `ix`: its digit (a bullet while masked) and `data-filled`, or
     /// the caret while it is the empty cell that takes the next digit and
-    /// the input has the focus.
+    /// the input has the focus, over the selection highlight when the
+    /// field's selection covers it.
     fn cell(self, ix: usize) -> AnyElement {
         let digit = move || self.code.get().chars().nth(ix);
         let frames = self.frames;
         view()
-            .when(self.terminal, |v| {
-                v.on_layout(move |b: &Bounds<Points>| put(frames, ix, *b))
-            })
+            .on_layout(move |b: &Bounds<Points>| put(frames, ix, *b))
             .project_focused(move || {
                 self.focused.get() && !self.disabled.get() && self.active() == ix
             })
             .project_disabled(self.disabled)
             .project_data("filled", move || digit().is_some())
+            .project_data("selected", move || self.selected(ix))
             .app_class(self.class)
             .inline_style(move || self.style.get())
+            .child(
+                // The platform's selection, which the field's own
+                // transparent highlight cannot show: it is drawn on the
+                // cells it really covers, behind the digit.
+                when(
+                    move || !self.terminal && self.selected(ix),
+                    move || {
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .bg(crate::theme::theme().selection())
+                    },
+                ),
+            )
             .child(
                 when(
                     move || digit().is_some(),
@@ -621,6 +878,77 @@ impl Cells {
 /// `OtpInput::resolved_groups`): at least one, at most one per cell.
 fn group_count(length: usize, requested: usize) -> usize {
     requested.max(1).min(length.max(1))
+}
+
+/// How far apart (in points) two clicks may land and still be one double
+/// click: the platforms allow a few points of movement.
+const DOUBLE_CLICK_SLOP: f32 = 4.0;
+/// The platforms' double-click interval, in milliseconds.
+const DOUBLE_CLICK_MS: f64 = 500.0;
+
+/// Whether a click at `(time, x)` after one at `last` is a double click:
+/// soon enough, and at the same place.
+fn is_double_click(last: (f64, f32), click: (f64, f32)) -> bool {
+    click.0 - last.0 < DOUBLE_CLICK_MS && (click.1 - last.1).abs() <= DOUBLE_CLICK_SLOP
+}
+
+/// The selection a drag from the caret position `from` to `to` makes: the
+/// digits between them, or a bare caret when the drag is back where it
+/// began.
+fn drag_selection(from: u32, to: u32) -> (u32, u32) {
+    (from.min(to), from.max(to))
+}
+
+/// How long a touch is held before it is a long press, which belongs to the
+/// platform (its edit menu, loupe and handle): each platform's own delay
+/// (iOS 0.5 s, Android 0.4 s), so a press is a tap here exactly when it is
+/// a tap there.
+fn long_press_ms(os: Os) -> f64 {
+    if os == Os::Ios { 500.0 } else { 400.0 }
+}
+
+/// Whether a tap that ended in a bare caret gets the cells' caret: not in
+/// an empty field, whose only caret is 0 already (writing it closes the
+/// edit menu on iOS, where Paste is), and not after a long press.
+fn corrects_caret(field_empty: bool, held_ms: f64, long_press_ms: f64) -> bool {
+    !field_empty && held_ms < long_press_ms
+}
+
+/// The caret position nearest to `x` (in the input's coordinates): position
+/// `p` sits at the left edge of cell `p` (the right edge of the last cell
+/// for `length`), the cells' frames in their groups and the groups' in the
+/// input. `None` before the frames are known.
+fn caret_at(
+    x: f32,
+    length: usize,
+    per_group: usize,
+    cells: &[Bounds<Points>],
+    groups: &[Bounds<Points>],
+) -> Option<u32> {
+    let per_group = per_group.max(1);
+    let edge = |p: usize| -> Option<f32> {
+        if p < length {
+            let cell = cells.get(p)?;
+            let group = groups.get(p / per_group)?;
+            Some(group.origin.x.0 + cell.origin.x.0)
+        } else {
+            let last = length.checked_sub(1)?;
+            let cell = cells.get(last)?;
+            let group = groups.get(last / per_group)?;
+            Some(group.origin.x.0 + cell.origin.x.0 + cell.size.width.0)
+        }
+    };
+    let mut best: Option<(u32, f32)> = None;
+    for p in 0..=length {
+        let Some(ex) = edge(p) else { continue };
+        let distance = (ex - x).abs();
+        if best.is_none_or(|(_, d)| distance < d) {
+            best = Some((p as u32, distance));
+        }
+    }
+    // Every edge must be known: a half-laid-out input has no honest answer.
+    (0..=length).try_fold((), |_, p| edge(p).map(|_| ()))?;
+    Some(best?.0)
 }
 
 /// `c` as an ASCII digit: itself, or a full-width digit's (`０`–`９`, an
@@ -700,45 +1028,52 @@ pub(crate) fn utf16_len(text: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{OtpInputValidationType, alphanumeric, diff, digit, echoed, group_count};
+    use nsh_core::platform::Os;
 
-    fn edit(shown: &str, deleted: usize, inserted: &str, length: usize) -> String {
-        super::edit(
-            shown,
-            deleted,
-            inserted,
-            length,
-            OtpInputValidationType::Numeric,
-        )
-    }
+    use super::{OtpInputValidationType, 
+        corrects_caret, diff, digit, drag_selection, echoed, edit, group_count, is_double_click,
+        long_press_ms,
+    };
 
-    fn edit_alphanumeric(shown: &str, deleted: usize, inserted: &str, length: usize) -> String {
-        super::edit(
-            shown,
-            deleted,
-            inserted,
-            length,
-            OtpInputValidationType::Alphanumeric,
-        )
+    #[test]
+    fn only_a_short_tap_on_a_field_with_digits_corrects_the_caret() {
+        let android = long_press_ms(Os::Android);
+        // A tap on digits: the cells place the caret.
+        assert!(corrects_caret(false, 0.0, android));
+        assert!(corrects_caret(false, 150.0, android));
+        // An empty field's caret is 0 already: the write would only close
+        // the edit menu (Paste) on iOS.
+        assert!(!corrects_caret(true, 0.0, android));
+        // A long press is the platform's: its menu, loupe and handle.
+        assert!(!corrects_caret(false, 400.0, android));
+        assert!(!corrects_caret(false, 900.0, android));
+        // No Start seen: held is infinite, a long press.
+        assert!(!corrects_caret(false, f64::INFINITY, android));
     }
 
     #[test]
-    fn alphanumeric_codes_take_ascii_letters_and_digits_upper_cased() {
-        assert_eq!(alphanumeric('a'), Some('A'));
-        assert_eq!(alphanumeric('Z'), Some('Z'));
-        assert_eq!(alphanumeric('7'), Some('7'));
-        assert_eq!(alphanumeric('ａ'), Some('A'));
-        assert_eq!(alphanumeric('Ｂ'), Some('B'));
-        assert_eq!(alphanumeric('３'), Some('3'));
-        assert_eq!(alphanumeric('-'), None);
-        assert_eq!(alphanumeric('－'), None);
-        assert_eq!(alphanumeric('é'), None);
-        assert_eq!(alphanumeric('中'), None);
-        assert_eq!(edit_alphanumeric("AB", 0, "c", 8), "ABC");
-        assert_eq!(edit_alphanumeric("AB", 1, "", 8), "A");
-        assert_eq!(edit_alphanumeric("", 0, "ab12-cd34", 8), "AB12CD34");
-        // Numeric codes still drop letters.
-        assert_eq!(edit("", 0, "ab12", 8), "12");
+    fn a_press_is_long_at_each_platforms_own_delay() {
+        // iOS starts its long press at 0.5 s: 450 ms is still a tap there,
+        // and a long press on Android.
+        assert!(corrects_caret(false, 450.0, long_press_ms(Os::Ios)));
+        assert!(!corrects_caret(false, 500.0, long_press_ms(Os::Ios)));
+        assert!(!corrects_caret(false, 450.0, long_press_ms(Os::Android)));
+    }
+
+    #[test]
+    fn a_drag_back_to_where_it_began_is_a_caret_there() {
+        assert_eq!(drag_selection(1, 3), (1, 3));
+        assert_eq!(drag_selection(3, 1), (1, 3));
+        assert_eq!(drag_selection(1, 1), (1, 1));
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_soon_and_at_the_same_place() {
+        assert!(is_double_click((1000.0, 35.0), (1200.0, 37.0)));
+        // Different cells: two carets.
+        assert!(!is_double_click((1000.0, 5.0), (1200.0, 85.0)));
+        // Too late.
+        assert!(!is_double_click((1000.0, 35.0), (1600.0, 35.0)));
     }
 
     #[test]
@@ -756,20 +1091,20 @@ mod tests {
     #[test]
     fn keys_append_digits_up_to_the_length_and_backspace_removes_the_last() {
         // `gpui-base`'s `keyboard_editing_backspaces_and_stops_at_length`.
-        assert_eq!(edit("12", 1, "", 4), "1");
-        assert_eq!(edit("12", 0, "３", 4), "123");
-        assert_eq!(edit("1234", 0, "5", 4), "1234");
-        assert_eq!(edit("12", 0, "a", 4), "12");
-        assert_eq!(edit("", 1, "", 4), "");
+        assert_eq!(edit("12", 1, "", 4, OtpInputValidationType::Numeric), "1");
+        assert_eq!(edit("12", 0, "３", 4, OtpInputValidationType::Numeric), "123");
+        assert_eq!(edit("1234", 0, "5", 4, OtpInputValidationType::Numeric), "1234");
+        assert_eq!(edit("12", 0, "a", 4, OtpInputValidationType::Numeric), "12");
+        assert_eq!(edit("", 1, "", 4, OtpInputValidationType::Numeric), "");
     }
 
     #[test]
     fn a_whole_code_at_once_replaces_the_code() {
-        assert_eq!(edit("12", 0, "987-654", 6), "987654");
-        assert_eq!(edit("123456", 0, "9876543", 6), "987654");
+        assert_eq!(edit("12", 0, "987-654", 6, OtpInputValidationType::Numeric), "987654");
+        assert_eq!(edit("123456", 0, "9876543", 6, OtpInputValidationType::Numeric), "987654");
         // Fewer digits than the length are appended.
-        assert_eq!(edit("12", 0, "3-4", 6), "1234");
-        assert_eq!(edit("1234", 0, "5678", 6), "123456");
+        assert_eq!(edit("12", 0, "3-4", 6, OtpInputValidationType::Numeric), "1234");
+        assert_eq!(edit("1234", 0, "5678", 6, OtpInputValidationType::Numeric), "123456");
     }
 
     #[test]

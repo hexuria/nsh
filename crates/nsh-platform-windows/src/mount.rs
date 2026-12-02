@@ -477,14 +477,9 @@ impl Mounter {
                 _ if id == ROOT_ID => crate::text_input::blur_all(surface),
                 _ => {}
             },
-            Command::SetSelection { start, end } => {
-                if let Some(view) = view
-                    && !self.stale_values.contains(&id)
-                {
-                    crate::text_input::set_selection(view, *start, *end);
-                }
-            }
-            Command::ClearSelection => {
+            // Carried out from the `SetSelectionAt` the core sends after it.
+            Command::SetSelection { .. } => {}
+            Command::SetSelectionAt { start, end, count } => {
                 if let Some(view) = view {
                     crate::selectable_view::clear_in(view);
                 }

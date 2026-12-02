@@ -419,6 +419,9 @@ pub struct Headless {
     observer: Option<Observer>,
     /// The app's clock.
     clock: Clock,
+    /// Where touches' `timestamp` counts from: the app's clock at the
+    /// start, so a long press's touch ends its delay after it began.
+    touch_epoch: std::time::Instant,
     /// On a manual clock: the engine asked for a frame.
     wanted: Option<Arc<AtomicBool>>,
     /// On the system's clock: frames the engine asked for, not yet given.
@@ -655,6 +658,7 @@ impl Headless {
             environment,
             viewport,
             observer: None,
+            touch_epoch: clock.now(),
             clock,
             wanted,
             frames,
@@ -2267,7 +2271,7 @@ impl Headless {
         // listen to touches (an overlay's `onPressOutside` among them).
         let path = self.screen.touch_path(id);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), at);
+            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), at, false);
         }
         // A text field that listens to presses (a combobox's) takes the
         // focus as a tap's does, then hears the press.
@@ -2285,7 +2289,7 @@ impl Headless {
             self.send(id, kind, payload.clone());
         }
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::End, path, at);
+            self.send_touch(id, nsh_core::TouchPhase::End, path, at, false);
         }
         self.done()
     }
@@ -2319,14 +2323,14 @@ impl Headless {
         self.activate_window_of(id);
         let path = self.screen.touch_path(id);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), page);
+            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), page, false);
         }
         let payload = self.press_payload(id, Some(at));
         for kind in [EventKind::PressDown, EventKind::PressUp, EventKind::Press] {
             self.send(id, kind, payload.clone());
         }
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::End, path, page);
+            self.send_touch(id, nsh_core::TouchPhase::End, path, page, false);
         }
         self.done()
     }
@@ -2383,9 +2387,10 @@ impl Headless {
         })
     }
 
-    /// The step `longPressAt(<selector>, <x>, <y>)`: [`Headless::long_press`]
-    /// with the finger at `at` in the view `selector` names (its top left
-    /// corner), as [`Headless::press_at`] places a press.
+    /// [`Headless::long_press`] at `at` in the view `selector` names, as
+    /// [`Headless::press_at`] is a press at a point: the long press goes
+    /// to the nearest view around it that hears long presses or presses,
+    /// with `at` moved into that view's coordinates.
     pub fn long_press_at(&mut self, selector: &str, at: Point<Points>) -> Result<(), String> {
         let parsed = Selector::parse(selector)?;
         self.step(format!("longPressAt({selector}, {}, {})", at.x.0, at.y.0));
@@ -2408,7 +2413,7 @@ impl Headless {
         self.activate_window_of(id);
         let path = self.screen.touch_path(id);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), page);
+            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), page, true);
         }
         let payload = self.press_payload(id, Some(at));
         self.send(id, EventKind::PressDown, payload.clone());
@@ -2416,13 +2421,11 @@ impl Headless {
         self.send(id, EventKind::LongPress, payload.clone());
         self.send(id, EventKind::PressUp, payload);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::End, path, page);
+            self.send_touch(id, nsh_core::TouchPhase::End, path, page, true);
         }
         self.done()
     }
 
-    /// The step `longPress(<selector>)`: holds a finger on what `selector`
-    /// names (or the nearest view around it that hears long presses or
     /// presses) for its `delayLongPress` (500 ms), as a long press does:
     /// `onPressDown`, `onLongPress`, then `onPressUp`; no `onPress` follows.
     pub fn long_press(&mut self, selector: &str) -> Result<(), String> {
@@ -2435,7 +2438,7 @@ impl Headless {
         self.activate_window_of(id);
         let path = self.screen.touch_path(id);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), None);
+            self.send_touch(id, nsh_core::TouchPhase::Start, path.clone(), None, true);
         }
         let inside = self.screen.press_point(&parsed, id);
         let payload = self.press_payload(id, inside);
@@ -2444,8 +2447,27 @@ impl Headless {
         self.send(id, EventKind::LongPress, payload.clone());
         self.send(id, EventKind::PressUp, payload);
         if !path.is_empty() {
-            self.send_touch(id, nsh_core::TouchPhase::End, path, None);
+            self.send_touch(id, nsh_core::TouchPhase::End, path, None, true);
         }
+        self.done()
+    }
+
+    /// The step `select(<selector>, <start>, <end>)`: the input `selector`
+    /// names keeps the selection start..end (UTF-16 units), as the user
+    /// selecting it does (`onSelectionChange`).
+    pub fn select(&mut self, selector: &str, start: u32, end: u32) -> Result<(), String> {
+        let id = self.focus_step(selector, format!("select({selector}, {start}, {end})"))?;
+        if let Some(input) = self.screen.input_mut(id) {
+            input.selection = (start, end);
+        }
+        self.send(
+            id,
+            EventKind::SelectionChange,
+            EventPayload::Map(vec![
+                ("start", PayloadValue::Number(start as f64)),
+                ("end", PayloadValue::Number(end as f64)),
+            ]),
+        );
         self.done()
     }
 
@@ -2494,10 +2516,30 @@ impl Headless {
         self.done()
     }
 
+    /// Types `text` key by key without settling between the keys, as a
+    /// fast typist or a keyboard macro does: only after `apply_after`
+    /// keys does the engine apply what they edited.
+    pub fn type_in_burst(
+        &mut self,
+        selector: &str,
+        text: &str,
+        apply_after: usize,
+    ) -> Result<(), String> {
+        let id = self.input_step(selector, format!("burst({selector}, {text:?})"))?;
+        self.input_with(InputModality::Keyboard);
+        for (i, c) in text.chars().enumerate() {
+            if i == apply_after {
+                self.settle();
+            }
+            self.key(id, c);
+        }
+        self.done()
+    }
+
     /// The step `paste(<selector>, <content>)`: the user pastes `content`
     /// into the input `selector` names, as a paste with it on the clipboard
     /// does: the input takes the focus, `onPaste` reports it, then, while
-    /// `pasteBehavior` inserts, its text is inserted at the end (a single
+    /// `pasteBehavior` inserts, its text replaces the selection (a single
     /// line takes line breaks as spaces; within `maxLength`): one edit
     /// (`onChange`), no keys.
     pub fn paste(&mut self, selector: &str, content: &nsh_core::PasteEvent) -> Result<(), String> {
@@ -2525,9 +2567,10 @@ impl Headless {
     }
 
     /// `text` goes into input `id` as the user's edit (a paste, the app's
-    /// `insertText`): at the end, where the caret is here (a single line
-    /// takes line breaks as spaces; within `maxLength`), one `onChange`,
-    /// no keys.
+    /// `insertText`): over the selection, where the caret is here (a single
+    /// line takes line breaks as spaces; within `maxLength`, the replaced
+    /// selection making room), one `onChange`, no keys. The caret collapses
+    /// after the inserted text, as the platform fields leave it.
     pub(crate) fn insert_text(&mut self, id: NodeId, text: &str) {
         let Some(input) = self.screen.input_mut(id) else {
             return;
@@ -2536,23 +2579,24 @@ impl Headless {
             return;
         }
         let mut text = nsh_core::text_edit::pasted(text, input.config.multiline);
-        // A whole selected text is replaced.
-        let kept = if input.selected_all {
-            0
-        } else {
-            char_len(&input.text)
-        };
+        // The selection is in UTF-16 units, the text indexed in bytes.
+        let selection = input.selection;
+        let text_units = input.text.encode_utf16().count() as u32;
+        let start_units = selection.0.min(selection.1).min(text_units);
+        let end_units = selection.0.max(selection.1).min(text_units);
+        let start = nsh_core::text_edit::utf16_to_byte(&input.text, start_units);
+        let end = nsh_core::text_edit::utf16_to_byte(&input.text, end_units);
         if let Some(max) = input.config.max_length {
-            let room = (max as usize).saturating_sub(kept);
+            let replaced = char_len(&input.text[start..end]);
+            let room = (max as usize).saturating_sub(char_len(&input.text) - replaced);
             text.truncate(clip_chars(&text, room).len());
         }
         if text.is_empty() {
             return;
         }
-        if std::mem::take(&mut input.selected_all) {
-            input.text.clear();
-        }
-        input.text.push_str(&text);
+        input.text.replace_range(start..end, &text);
+        let caret = start_units + text.encode_utf16().count() as u32;
+        input.selection = (caret, caret);
         input.count += 1;
         let payload = EventPayload::Text {
             text: input.text.clone(),
@@ -2644,17 +2688,30 @@ impl Headless {
 
     /// A finger going down on (or lifting from) `target`, reported on the
     /// root with the views around it that listen to touches.
+    /// `timed`: the touch carries the app clock's time (a long press, whose
+    /// end comes its delay after its start); else 0, as every other step's
+    /// touches always have, so gestures that read the time (velocity) are
+    /// unchanged.
     fn send_touch(
         &self,
         target: NodeId,
         phase: nsh_core::TouchPhase,
         path: Vec<NodeId>,
         at: Option<Point<Points>>,
+        timed: bool,
     ) {
         let location = at.and_then(|p| self.screen.bounds_in_root(target).map(|b| p - b.origin));
         let touch = nsh_core::TouchEvent {
             phase,
-            timestamp: 0.0,
+            timestamp: if timed {
+                self.clock
+                    .now()
+                    .saturating_duration_since(self.touch_epoch)
+                    .as_secs_f64()
+                    * 1000.0
+            } else {
+                0.0
+            },
             points: vec![nsh_core::TouchPoint {
                 id: 0,
                 target,
@@ -2702,29 +2759,51 @@ impl Headless {
         let Some(input) = self.screen.input_mut(id) else {
             return;
         };
-        // A whole selected text is replaced.
-        let kept = if input.selected_all {
-            0
-        } else {
-            char_len(&input.text)
-        };
+        let length = char_len(&input.text) + 1;
         if input
             .config
             .max_length
-            .is_some_and(|max| kept + 1 > max as usize)
+            .is_some_and(|max| length > max as usize)
         {
             return;
         }
-        if std::mem::take(&mut input.selected_all) {
-            input.text.clear();
-        }
-        input.text.push(c);
+        // Insert at the caret, as the platform view does: over the
+        // selection, which collapses after the inserted character (the
+        // selection is in UTF-16 units, the text indexed in bytes).
+        let selection = input.selection;
+        let at = |units: u32| {
+            let mut seen = 0u32;
+            input
+                .text
+                .char_indices()
+                .find_map(|(byte, ch)| {
+                    let here = seen;
+                    seen += ch.len_utf16() as u32;
+                    (here == units).then_some(byte)
+                })
+                .unwrap_or(input.text.len())
+        };
+        let (start, end) = (
+            at(selection.0.min(selection.1)),
+            at(selection.0.max(selection.1)),
+        );
+        input.text.replace_range(start..end, &c.to_string());
+        let caret = selection.0.min(selection.1) + c.len_utf16() as u32;
+        input.selection = (caret, caret);
         input.count += 1;
         let payload = EventPayload::Text {
             text: input.text.clone(),
             count: input.count,
         };
-        self.report_edit(id, payload);
+        // The platforms report the caret's move ahead of the text it came
+        // with (the selection event is dispatched in the same native
+        // insertion, the text after it).
+        self.report_selection(id);
+        // Always reported: the engine keeps the text for layout and for
+        // dropping stale values, whether JS listens or not.
+        self.engine
+            .control()
+            .dispatch_event(id, EventKind::ChangeText, payload);
     }
 
     /// Input `id` took the focus: with `selectTextOnFocus` its whole text
@@ -2746,6 +2825,8 @@ impl Headless {
             return;
         };
         input.selected_all = true;
+        let units = input.text.encode_utf16().count() as u32;
+        input.selection = (0, units);
         let end = input.text.encode_utf16().count() as f64;
         self.send(
             id,
@@ -2786,7 +2867,7 @@ impl Headless {
         let Some(input) = self.screen.input(id) else {
             return;
         };
-        let end = PayloadValue::Number(input.text.encode_utf16().count() as f64);
+        let end = PayloadValue::Number(input.selection.0 as f64);
         self.send(
             id,
             EventKind::SelectionChange,
@@ -4008,6 +4089,33 @@ mod tests {
                 .unwrap_err()
                 .starts_with("no input matches `id:none`")
         );
+    }
+
+    #[test]
+    fn paste_replaces_the_selection_and_counts_it_against_max_length() {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Form>())).unwrap();
+        app.first_render().unwrap();
+        app.type_text("id:name", "abcde").unwrap();
+        app.select("id:name", 1, 4).unwrap();
+        app.paste("id:name", &nsh_core::PasteEvent::new("xyz"))
+            .unwrap();
+        assert_eq!(app.screen().input_text("id:name"), Ok(Some("axyze")));
+        assert_eq!(app.screen().input_selection("id:name"), Ok(Some((4, 4))));
+    }
+
+    #[test]
+    fn paste_after_a_clear_leaves_the_caret_after_it() {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Form>())).unwrap();
+        app.first_render().unwrap();
+        app.type_text("id:name", "Ada").unwrap();
+        app.clear("id:name").unwrap();
+        app.paste("id:name", &nsh_core::PasteEvent::new("xy"))
+            .unwrap();
+        assert_eq!(app.screen().input_text("id:name"), Ok(Some("xy")));
+        assert_eq!(app.screen().input_selection("id:name"), Ok(Some((2, 2))));
+        app.type_text("id:name", "z").unwrap();
+        assert_eq!(app.screen().input_text("id:name"), Ok(Some("xyz")));
+        assert_eq!(app.screen().input_selection("id:name"), Ok(Some((3, 3))));
     }
 
     /// A chat composer: a multiline input that submits on return, and a

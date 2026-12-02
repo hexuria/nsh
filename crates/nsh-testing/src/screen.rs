@@ -387,6 +387,9 @@ struct View {
     text_content: Bounds<Points>,
     /// Which touches it and its subtree receive (`pointerEvents`).
     pointer_events: PointerEvents,
+    /// An input that takes a secondary press although the pointer does
+    /// not reach it (`ViewProps::secondary_press_through`).
+    secondary_press_through: bool,
     /// Its children are read in screen order along this axis (a list in
     /// its parent's viewport, `ViewProps::screen_order`).
     screen_order: Option<nsh_core::geometry::Axis>,
@@ -590,6 +593,9 @@ pub(crate) struct Input {
     /// What an input method composes in it (`app.compose`), at the end of
     /// its text: marked, not in `text` until it commits.
     pub(crate) composition: Option<String>,
+    /// The selection the platform view keeps (UTF-16 units; a caret when
+    /// the ends agree), as the core's writes and the user's edits leave it.
+    pub(crate) selection: (u32, u32),
     /// Where its text goes in the view (inside padding and border); the
     /// whole view until the core says.
     pub(crate) content: Option<Bounds<Points>>,
@@ -789,6 +795,7 @@ impl Screen {
                 view.selectable_view = props.selectable_view;
                 view.pan_activation = props.pan_activation;
                 view.pointer_events = props.pointer_events;
+                view.secondary_press_through = props.secondary_press_through;
                 view.screen_order = props.screen_order;
             }
             MountItem::Keymap(keymap) => self.keymap = Some(keymap.clone()),
@@ -833,10 +840,16 @@ impl Screen {
                 if let Some(input) = self.input_mut(*id)
                     && *count >= input.count
                 {
-                    // A new value puts the caret at its end.
-                    if input.text != *text {
-                        input.selected_all = false;
-                    }
+                    // The caret rides out the write as the platforms keep
+                    // it: at the end it stays at the end, inside it keeps
+                    // its place within the new text.
+                    let len = text.encode_utf16().count() as u32;
+                    let old_len = input.text.encode_utf16().count() as u32;
+                    input.selection = if input.selection.0 >= old_len {
+                        (len, len)
+                    } else {
+                        (input.selection.0.min(len), input.selection.1.min(len))
+                    };
                     input.text = text.clone();
                 }
             }
@@ -920,6 +933,18 @@ impl Screen {
     /// keeps it.
     fn command(&mut self, id: NodeId, command: &Command) {
         match command {
+            // Carried out from the `SetSelectionAt` the core sends after it.
+            Command::SetSelection { .. } => {}
+            Command::SetSelectionAt { start, end, count } => {
+                // As the platforms apply it: dropped when the user edited
+                // since the count the write was made against.
+                if let Some(input) = self.input_mut(id)
+                    && *count >= input.count
+                {
+                    input.selection = (*start, *end);
+                }
+            }
+
             Command::Dialog(dialog) => self.dialogs.push((**dialog).clone()),
             Command::CloseDialog(dialog) => {
                 self.closed_dialogs.insert(*dialog);
@@ -2264,6 +2289,17 @@ impl Screen {
         }
     }
 
+    /// The selection of the input `selector` names (UTF-16 units; a caret
+    /// when the ends agree), as the platform view keeps it.
+    pub fn input_selection(&self, selector: &str) -> Result<Option<(u32, u32)>, String> {
+        let parsed = Selector::parse(selector)?;
+        match self.input_view(&parsed) {
+            Pick::One(id) => Ok(self.input(id).map(|input| input.selection)),
+            Pick::Many(n) => Err(format!("`{selector}` matches {n} inputs")),
+            Pick::None | Pick::Disabled => Ok(None),
+        }
+    }
+
     /// The input `selector` names, as [`Screen::input_text`] finds it.
     #[cfg(feature = "agent")]
     pub(crate) fn input_id(&self, selector: &str) -> Result<Option<NodeId>, String> {
@@ -2796,7 +2832,13 @@ impl Screen {
             return Pick::Disabled;
         }
         self.pick(selector, |id| {
-            let pressable = |v: &View| v.events.contains(EventKind::Press);
+            // An editable input is pressed as on every platform: the tap
+            // lands on it natively and focuses it; it needs no Press
+            // listener.
+            let pressable = |v: &View| {
+                v.events.contains(EventKind::Press)
+                    || v.input.as_ref().is_some_and(|input| input.config.editable)
+            };
             // A view in no pressable one that holds a combobox (a
             // `Select`'s root, which its `testID` names): its trigger, as
             // a `Button`'s `testID` names what the user presses.
@@ -3047,7 +3089,7 @@ impl Screen {
     /// View `id`'s bounds in the root's points: its frame moved by those
     /// of the views around it and the offsets of the scroll views around
     /// it (transforms aside).
-    pub(crate) fn bounds_in_root(&self, id: NodeId) -> Option<Bounds<Points>> {
+    pub fn bounds_in_root(&self, id: NodeId) -> Option<Bounds<Points>> {
         if let Some((text, ..)) = self.span(id) {
             return self.bounds_in_root(text);
         }
@@ -3164,6 +3206,106 @@ impl Screen {
     /// nearest around it listening to `onContextMenu`.
     pub(crate) fn context_menu_target(&self, id: NodeId) -> Option<NodeId> {
         self.up_to(id, |v| v.events.contains(EventKind::ContextMenu))
+    }
+
+    /// The input a secondary click at `at` (in the root) on `target` is
+    /// for although it takes no pointer, as the macOS and Windows hosts
+    /// find it (their `hidden_field_at` / `hidden_field`): the input asks
+    /// for it (`ViewProps::secondary_press_through`), the view a pointer
+    /// there reaches holds it under `at`, it or a view between them keeps
+    /// it from the pointer (`pointerEvents: none`), and neither it nor a
+    /// view between them listens to `onContextMenu` or is disabled. Only an
+    /// input that is `target` or in it.
+    ///
+    /// A model of the hosts' walk, not a copy, and coarser than they are.
+    /// It keeps what decides whether a field is found at all: the opt-in,
+    /// pointer transparency on the way, hidden and disabled views, a
+    /// listener on the way, dialogs (left to their own hit testing), and
+    /// views that clip (`overflow: hidden`, scroll views) cutting the field
+    /// off where it does not show, as the hosts' `hit_area` does. It does
+    /// not model where inside the field the hosts aim: it takes the
+    /// input's box as the field (`bounds_in_root`), with no hit slop
+    /// (Windows' walk counts it) and not the hosted editor's own frame
+    /// (macOS hands the press to the pad's editor at the nearest point
+    /// inside it, `text_input::editor_at`); nor overflow areas of
+    /// unclipped views, transforms beyond what `bounds_in_root` places, a
+    /// press landing on a hosted view (no hidden field then on either
+    /// host), or the native menu itself, whose items
+    /// [`Self::field_edit_actions`] stands in for. The `target` restriction
+    /// is the harness's own (a step names a view; the hosts have only the
+    /// point), and Linux, where the field keeps the mouse, is left out by
+    /// the caller (`Headless::right_click`).
+    pub(crate) fn hidden_field_at(&self, target: NodeId, at: Point<Points>) -> Option<NodeId> {
+        let hit = self.hit_pointer(at, self.window_of(target));
+        let attached: HashSet<NodeId> = self.attached().into_iter().collect();
+        let field = self.hidden_field_in(hit, at, false, &attached)?;
+        (field == target || self.is_inside(field, target)).then_some(field)
+    }
+
+    /// [`Self::hidden_field_at`] in `id` and what it holds, topmost first:
+    /// `through` once a view on the way takes no pointer.
+    fn hidden_field_in(
+        &self,
+        id: NodeId,
+        at: Point<Points>,
+        through: bool,
+        attached: &HashSet<NodeId>,
+    ) -> Option<NodeId> {
+        let view = self.nodes.get(&id)?;
+        if view.hidden || view.disabled || view.events.contains(EventKind::ContextMenu) {
+            return None;
+        }
+        let through = through || view.pointer_events == PointerEvents::None;
+        let inside = self.bounds_in_root(id).is_some_and(|b| b.contains(&at));
+        if view.kind == Some(ViewKind::Input) {
+            // An input the pointer reaches is the view hit already, and
+            // one that does not ask for the press stays transparent to it.
+            return (through && inside && view.secondary_press_through).then_some(id);
+        }
+        // A view that clips is looked into only where the point is inside
+        // it, as `hit_in` does (the root and the windows hold the screen).
+        if !inside && id != ROOT && !self.is_window(id) && (view.clips || view.scroll.is_some()) {
+            return None;
+        }
+        self.children
+            .get(&id)?
+            .iter()
+            .rev()
+            .filter(|c| attached.contains(c) && self.kind(**c) != Some(ViewKind::Modal))
+            .find_map(|&c| self.hidden_field_in(c, at, through, attached))
+    }
+
+    /// What input `id`'s own edit menu offers now, as the platforms enable
+    /// its items: Cut and Copy with a selection in a field that does not
+    /// mask its text (Cut only in an editable one), Paste in an editable
+    /// one (shown with something to paste), Select All with text.
+    pub(crate) fn field_edit_actions(&self, id: NodeId) -> Vec<nsh_core::EditAction> {
+        use nsh_core::EditAction;
+        let Some(input) = self.input(id) else {
+            return Vec::new();
+        };
+        let (start, end) = input.selection;
+        let selected = start != end;
+        let (editable, secure) = (input.config.editable, input.config.secure);
+        let mut actions = Vec::new();
+        if selected && !secure && editable {
+            actions.push(EditAction::Cut);
+        }
+        if selected && !secure {
+            actions.push(EditAction::Copy);
+        }
+        if editable {
+            actions.push(EditAction::Paste);
+        }
+        if !input.text.is_empty() {
+            actions.push(EditAction::SelectAll);
+        }
+        actions
+    }
+
+    /// Input `id` opened its own edit menu, offering `actions`.
+    pub(crate) fn edit_menu_opened(&mut self, id: NodeId, actions: Vec<nsh_core::EditAction>) {
+        self.edit_menu = Some((id, actions));
     }
 
     /// The views that hear a mouse button released on `id`: it and every
@@ -3920,6 +4062,44 @@ mod tests {
         assert!(
             !screen.captures_key(4, &stroke),
             "the unrelated portal is not under that ancestor"
+        );
+    }
+
+    #[test]
+    fn only_the_counted_selection_moves_the_caret() {
+        // The core sends a selection as a plain SetSelection followed by a
+        // SetSelectionAt with the input's edit count. Hosts act on the
+        // second only, so a stale one (the user edited since) must leave the
+        // caret where it is even though the plain one names a new place.
+        let mut screen = Screen::default();
+        screen.apply(&batch(vec![create(2, ViewKind::Input), insert(1, 2)]));
+        let input = screen.input_mut(2).unwrap();
+        input.text = "abcdef".into();
+        input.count = 3;
+        input.selection = (6, 6);
+        let selection = |start, end, count| {
+            batch(vec![
+                MountItem::Command {
+                    id: 2,
+                    command: Command::SetSelection { start, end },
+                },
+                MountItem::Command {
+                    id: 2,
+                    command: Command::SetSelectionAt { start, end, count },
+                },
+            ])
+        };
+        screen.apply(&selection(1, 1, 2));
+        assert_eq!(
+            screen.input_mut(2).unwrap().selection,
+            (6, 6),
+            "stale: stays"
+        );
+        screen.apply(&selection(1, 4, 3));
+        assert_eq!(
+            screen.input_mut(2).unwrap().selection,
+            (1, 4),
+            "current: moves"
         );
     }
 
