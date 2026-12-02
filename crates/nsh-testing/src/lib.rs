@@ -50,6 +50,8 @@ mod run;
 #[cfg(feature = "js")]
 mod runner;
 mod screen;
+#[cfg(feature = "agent")]
+pub mod snapshot;
 mod selector;
 mod storage;
 mod touch;

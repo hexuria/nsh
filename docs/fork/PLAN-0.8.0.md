@@ -312,3 +312,16 @@ Not yet settled (queued): `da5392b2a` fine detail (text pictures within pace.rs)
 Before pushing the re-applied line, diff its tree against `6436aae3` for every file an A or D commit
 touched; list anything existing only in the old line (hand-resolved merges `afae67f7a`,
 `SetSelectionAt` `9cc550366`, compat expectations `2be365709`): kept/replaced/dropped with reason.
+
+## Upstream commits after v0.8.0 the line carries
+
+The line is the v0.8.0 tag plus these upstream commits, cherry-picked unchanged
+(they are upstream's own code, not fork patches):
+
+- `58f3605fc` textInput: Inserting autofill replacing text into a selection selects it (#3991) — the OTP selection work needs upstream's caret behavior.
+- `ec910abcb` bundler: Let nsh run take modules that await at their top level (#3932) — the rust-exports example's app awaits its Rust module at the top level; the web test's bundler dropped the module.
+
+The CI pin beside them: `.github/workflows/compat.yml` checks out
+`longbridge/nsh-compat` at `d85057ee8dbe007a3f27095b78e47e1581e3b308` (#75),
+the commit the release froze against — nsh-compat is a moving target that
+tracks upstream main and a v0.8.0 line cannot offer what main adds after the tag.

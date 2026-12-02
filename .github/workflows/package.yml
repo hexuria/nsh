@@ -7,6 +7,9 @@ name: Package
 # anything it builds moved.
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.8.0]
   schedule:
     - cron: "30 */3 * * *"
   pull_request:

@@ -1881,15 +1881,32 @@ impl Screen {
 
     /// View `id` as it is mounted; `None` once it is detached (a `Remove`
     /// takes it out of the hierarchy, a `Delete` drops it) or for a view
-    /// never mounted. The root is mounted with no props.
+    /// never mounted. The root reads as the mount items aimed at it built
+    /// it, with no props before the first one.
     pub fn mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
         static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
-        if id == ROOT {
-            return Some(MountedView(&ROOT_VIEW));
+        match self.nodes.get(&id) {
+            // The core never creates the root, but mount items aimed at it
+            // (a frame, a style) build its real state here; the static
+            // default is only what it reads as before the first one.
+            Some(view) if id == ROOT || view.parent.is_some() => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
+            _ => None,
+        }
+    }
+
+    /// The view `id` as a mounted-view snapshot reads it: even before an
+    /// insertion, but not after a native close.
+    #[cfg(feature = "agent")]
+    pub(crate) fn snapshot_mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
+        static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
+        if self.closed.contains(&id) {
+            return None;
         }
         match self.nodes.get(&id) {
-            Some(view) if view.parent.is_some() => Some(MountedView(view)),
-            _ => None,
+            Some(view) => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
+            None => None,
         }
     }
 
@@ -3361,9 +3378,31 @@ impl Screen {
     }
 
     /// The app's keyboard shortcuts (`nsh/keymap`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
         self.keymap.as_deref()
+    }
+
+    /// Copies the mounted views, hierarchy, shortcuts and application menu
+    /// into owned data. Views are ordered by id; child and stack order is retained.
+    #[cfg(feature = "agent")]
+    pub fn snapshot(&self) -> crate::snapshot::ScreenSnapshot {
+        use crate::snapshot::{KeyBindingSnapshot, MenuItemSnapshot, ScreenSnapshot, ViewSnapshot};
+        let mut ids: Vec<_> = self.nodes.keys().copied().chain([ROOT]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ScreenSnapshot {
+            root: ROOT,
+            views: ids
+                .into_iter()
+                .filter_map(|id| ViewSnapshot::read(self, id))
+                .collect(),
+            keymap: self
+                .keymap()
+                .map(|k| k.bindings().iter().map(KeyBindingSnapshot::from).collect()),
+            app_menu: self
+                .app_menu()
+                .map(|m| m.iter().map(MenuItemSnapshot::from).collect()),
+        }
     }
 
     /// Whether a JS responder keeps native drags from starting.
@@ -3994,15 +4033,17 @@ mod tests {
         assert_eq!(screen.children(1), &[2]);
         assert_eq!(screen.children(2), &[4]);
         assert!(screen.mounted(99).is_none());
+        // Mount items aimed at the root build its real state: a frame the
+        // core sets on it reads back instead of the static default.
+        screen.apply(&batch(vec![frame(1, 0.0, 0.0, 500.0, 400.0)]));
+        let root = screen.mounted(1).expect("root");
+        assert_eq!(root.frame().size.width.0, 500.0);
     }
 
     #[test]
     fn a_closed_view_is_no_longer_mounted() {
         let mut screen = Screen::default();
-        screen.apply(&batch(vec![
-            create(2, ViewKind::View),
-            insert(1, 2),
-        ]));
+        screen.apply(&batch(vec![create(2, ViewKind::View), insert(1, 2)]));
         assert!(screen.mounted(2).is_some());
         screen.apply(&batch(vec![MountItem::Remove { id: 2 }]));
         assert!(screen.mounted(2).is_none());

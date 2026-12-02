@@ -9,6 +9,9 @@ name: CI paths
 # `crates/gpui`) would otherwise never report. It takes seconds.
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.8.0]
   pull_request:
     # `closed` runs nothing, but it takes the pull request's concurrency group
     # and so cancels its runs still queued or running once it merges or closes.

@@ -5,6 +5,9 @@ name: Packages
 # See docs/dev/tooling.md for HOMEBREW_TAP_TOKEN setup and safe reruns.
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.8.0]
   release:
     types: [published]
   pull_request:

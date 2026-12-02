@@ -200,7 +200,7 @@ pub(crate) struct Surface {
     #[cfg(feature = "dev")]
     testing: Cell<bool>,
     #[cfg(feature = "dev")]
-    attachment: RefCell<Option<nsh_testing::agent::SurfaceAttachment>>,
+    pub(crate) attachment: RefCell<Option<nsh_testing::agent::SurfaceAttachment>>,
     /// The GPU device shader views render with, opened when the first
     /// shader is mounted (`None` inside: there is none).
     shader_renderer: std::cell::OnceCell<Option<Rc<nsh_engine::shader::Renderer>>>,

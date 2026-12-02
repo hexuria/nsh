@@ -6,6 +6,9 @@ name: GPUI
 # it (`nsh run --target gpui`).
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.8.0]
   # Pull requests run it on the GPUI workspace's own changes; a run every three
   # hours on main (when it moved) catches what changes to the crates it shares with the main workspace
   # break, and saves the dependencies' caches pull requests restore.

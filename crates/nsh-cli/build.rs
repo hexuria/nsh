@@ -113,10 +113,13 @@ fn main() {
         if nightly { "nightly" } else { "stable" }
     );
     let version = env::var("CARGO_PKG_VERSION").expect("package version");
+    // The fork's line marks its builds in the version text alone: the
+    // package version stays upstream's, as the generated app workspaces
+    // patch and lock the nsh crates by exact equality.
     let version = if nightly {
-        format!("{version} ({revision} nightly {})", build_date())
+        format!("{version}+hexuria.1 ({revision} nightly {})", build_date())
     } else {
-        format!("{version} ({revision})")
+        format!("{version}+hexuria.1 ({revision})")
     };
     println!("cargo:rustc-env=NSH_VERSION_TEXT={version}");
 }

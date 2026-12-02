@@ -1728,7 +1728,11 @@ mod command_tests {
                 .expect("version exits");
             assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
             let text = error.to_string();
-            let prefix = format!("nsh {} ({}", env!("CARGO_PKG_VERSION"), env!("NSH_GIT_SHA"));
+            let prefix = format!(
+                "nsh {}+hexuria.1 ({}",
+                env!("CARGO_PKG_VERSION"),
+                env!("NSH_GIT_SHA")
+            );
             let rest = text.strip_prefix(&prefix).expect("version and revision");
             if env!("NSH_CHANNEL") == "nightly" {
                 // ` nightly YYYY-MM-DD)`: the date it was built.

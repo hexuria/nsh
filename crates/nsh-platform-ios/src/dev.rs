@@ -107,6 +107,21 @@ impl<'a> MountedViews<'a> {
             .with_mounter(|mounter| mounter.ui_view(id))
             .flatten()
     }
+
+    /// Fires key binding `id` as a `KeyCommand` on the root, as the keymap
+    /// reports one it matched: an exact binding fires even when its chord
+    /// equals another's. `false` while no surface is running.
+    pub fn key_command(&self, id: u32) -> bool {
+        self.inner
+            .with_mounter(|mounter| {
+                mounter.target().dispatch(
+                    nsh_core::ROOT_ID,
+                    nsh_core::EventKind::KeyCommand,
+                    nsh_core::EventPayload::Value(nsh_core::PayloadValue::Number(f64::from(id))),
+                );
+            })
+            .is_some()
+    }
 }
 
 /// A development session's native surface, usable from a worker thread.
