@@ -1850,6 +1850,15 @@ fn side_file_name(gates: &[String]) -> String {
 mod tests {
     use super::*;
 
+    /// The dev page is a fork addition upstream does not have: it must
+    /// answer the observer sessions `nsh-dev` starts and carry the app's
+    /// extra hello payload, or observer sessions silently never start.
+    #[test]
+    fn the_dev_page_starts_observer_sessions() {
+        assert!(DEV_PAGE.contains("extra: globalThis.nshHelloExtra"));
+        assert!(DEV_PAGE.contains("player.observeStart()"));
+    }
+
     #[test]
     fn a_rust_app_loads_its_parts_and_shaders_on_demand() {
         assert!(rust_on_demand("nsh_part_rich_editor"));

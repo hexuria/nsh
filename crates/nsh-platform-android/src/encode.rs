@@ -567,7 +567,7 @@ pub(crate) fn encode(batch: MountBatch, web_generation: u64) -> Encoded {
                 match command {
                     Command::Focus => e.int(0),
                     Command::Blur => e.int(1),
-                    Command::ClearSelection => e.int(65),
+                    Command::ClearSelection => e.int(62),
                     Command::ScrollTo { x, y, animated } => {
                         e.int(2);
                         e.float(x.0);
@@ -820,7 +820,11 @@ pub(crate) fn encode(batch: MountBatch, web_generation: u64) -> Encoded {
                         reason,
                         allow_device_credential,
                     } => {
-                        e.int(62);
+                        // 65: a fork addition — upstream's 62 is
+                        // ClearSelection; upstream's numbers are never
+                        // moved, fork additions take numbers upstream does
+                        // not use, from the top down.
+                        e.int(65);
                         e.int(id as i32);
                         e.string(reason);
                         e.bool(allow_device_credential);

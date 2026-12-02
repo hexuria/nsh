@@ -335,6 +335,18 @@ fn standalone_windows(cx: &mut TestAppContext) {
     a_background_app_s_hidden_main_window_is_not_focused(cx);
 }
 
+/// The embedded window facts the gpui-agent line ships on, split from
+/// `standalone_windows` (ignored upstream: its hidden-main-window case
+/// needs the migrated standalone host): an embedded view that owns its
+/// window sets its title and menu, and bounds sizing works.
+#[gpui::test]
+fn embedded_window_title_menu_and_bounds(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    crate::set_ui_sets(vec![nsh_base::registry()]);
+    an_embedded_view_that_owns_its_window_sets_its_title_and_menu(cx);
+    set_bounds_sizes_the_window_and_keeps_the_size_it_leaves_out(cx);
+}
+
 fn keys_reach_the_fields_of_a_surface_showing_a_native_component(cx: &mut TestAppContext) {
     let code = nsh_bundler::compile_module("App.tsx", FIELD_AFTER_COMPONENT, &[]).unwrap();
     let (view, cx) = cx.add_window_view(|window, cx| AppView::new(inline_options(), window, cx));

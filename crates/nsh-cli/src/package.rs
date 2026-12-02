@@ -451,6 +451,9 @@ pub(crate) struct AndroidConfig {
     /// and, on Android 12+, the splash screen's color and image. Without it
     /// the platform theme's background and the launcher icon.
     pub(crate) launch_screen: Option<crate::apple::LaunchScreen>,
+    /// Deprecated alias of `icon.android`, the fork's key: still read for
+    /// the consumers of our line that set it, with a deprecation note.
+    pub(crate) adaptive_icon: Option<crate::android::AdaptiveIcon>,
 }
 
 impl AndroidConfig {
@@ -1175,6 +1178,41 @@ pub(crate) fn read_config(entry: &Path) -> anyhow::Result<AppConfig> {
         )),
         None => None,
     };
+    // The fork's `android.adaptiveIcon` key, deprecated: read it as
+    // `icon.android` when that does not set one.
+    if let Some(adaptive) = config.android.adaptive_icon.take() {
+        ignored.push(
+            "android.adaptiveIcon is deprecated: use icon.android (same keys)".to_owned()
+        );
+        let has_android_icon = matches!(
+            &config.icon,
+            Some(AppIcon::Platforms(icons)) if icons.contains_key("android")
+        );
+        if !has_android_icon {
+            let adaptive = adaptive.relative_to(dir);
+            config.icon = Some(match config.icon.take() {
+                Some(AppIcon::Platforms(mut icons)) => {
+                    icons.insert("android".to_owned(), PlatformIcon::Adaptive(adaptive));
+                    AppIcon::Platforms(icons)
+                }
+                other => {
+                    let mut icons = std::collections::BTreeMap::new();
+                    icons.insert("android".to_owned(), PlatformIcon::Adaptive(adaptive));
+                    if let Some(AppIcon::All(path)) = other {
+                        for platform in AppIcon::PLATFORMS {
+                            if platform != "android" {
+                                icons.insert(
+                                    platform.to_owned(),
+                                    PlatformIcon::Image(path.clone()),
+                                );
+                            }
+                        }
+                    }
+                    AppIcon::Platforms(icons)
+                }
+            });
+        }
+    }
     crate::apple::keep_privacy_manifest(&mut config.ios.privacy_manifest, &mut ignored);
     warn_ignored(&path, &ignored);
     config.ios.launch_screen = config

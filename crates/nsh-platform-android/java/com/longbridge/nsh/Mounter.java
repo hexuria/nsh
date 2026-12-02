@@ -2925,7 +2925,7 @@ final class Mounter {
             case 50:
                 if (v instanceof InputBox) ((InputBox) v).closeEditMenu();
                 break;
-            case 65: {
+            case 62: {
                 // ref.clearSelection(): the selection of the selectable view
                 // v is, is in or holds.
                 SelectableView area = selectedArea;
@@ -3072,7 +3072,7 @@ final class Mounter {
                 // `encode.rs` `Command::CloseAuthSession`: the request the app closed.
                 AuthSession.close(b.getInt());
                 break;
-            case 62: {
+            case 65: {  // fork addition: DeviceAuth — upstream never moves; fork additions count down from the top
                 // `encode.rs` `Command::DeviceAuth`: the request, the reason, whether the device credential may be offered.
                 int request = b.getInt();
                 String reason = (String) objects[b.getInt()];

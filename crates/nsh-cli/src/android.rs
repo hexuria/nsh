@@ -2063,6 +2063,55 @@ mod tests {
         )
     }
 
+    #[test]
+    fn only_an_app_granted_biometrics_declares_their_permission() {
+        let permission = "android.permission.USE_BIOMETRIC";
+        assert!(!manifest_of(&apk(false, false)).contains(permission));
+        let manifest = manifest_of(&super::Apk {
+            biometric: true,
+            ..apk(false, false)
+        });
+        assert!(manifest.contains(permission), "{manifest}");
+    }
+
+    #[test]
+    fn an_app_that_turns_backup_off_keeps_its_data_on_the_device() {
+        // Unless the app says so, the manifest leaves backup as Android
+        // has it.
+        let manifest = manifest_of(&apk(false, false));
+        for attribute in ["allowBackup", "fullBackupContent", "dataExtractionRules"] {
+            assert!(!manifest.contains(attribute), "{manifest}");
+        }
+        let manifest = manifest_of(&super::Apk {
+            backup: false,
+            ..apk(false, false)
+        });
+        let application = manifest.find("<application").unwrap();
+        let provider = manifest.find("<provider").unwrap();
+        for attribute in [
+            r#"android:allowBackup="false""#,
+            r#"android:fullBackupContent="false""#,
+            r#"android:dataExtractionRules="@xml/nsh_no_backup""#,
+        ] {
+            let at = manifest
+                .find(attribute)
+                .unwrap_or_else(|| panic!("{manifest}"));
+            assert!(application < at && at < provider, "{manifest}");
+        }
+        // The rules keep every kind of the app's storage out of both the
+        // cloud backup and the transfer to another device.
+        let rules = super::no_backup_rules_xml();
+        let (cloud, transfer) = rules.split_once("<device-transfer>").unwrap();
+        assert!(cloud.contains("<cloud-backup>"), "{rules}");
+        for section in [cloud, transfer] {
+            assert!(!section.contains("<include"), "{rules}");
+            for domain in super::BACKUP_DOMAINS {
+                let exclude = format!(r#"<exclude domain="{domain}" path="." />"#);
+                assert_eq!(section.matches(&exclude).count(), 1, "{rules}");
+            }
+        }
+    }
+
     fn apk(rust: bool, notifications: bool) -> super::Apk<'static> {
         super::Apk {
             package: "com.example.app",

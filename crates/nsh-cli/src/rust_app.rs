@@ -7425,6 +7425,181 @@ panic = \"abort\"
             r#"app_nsh_extra = { package = "nsh-extra", path = "/cache/nsh-extra", features = ["camera", "push"] }"#
         );
     }
+    #[test]
+    fn the_app_s_patches_of_nsh_carry_into_the_generated_workspace() {
+        let dir = std::env::temp_dir().join(format!("nsh-rust-patched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let checkout =
+            dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+        let path_of = |c: &str| {
+            checkout
+                .join("crates")
+                .join(c)
+                .to_string_lossy()
+                .into_owned()
+        };
+        // A dependency of the app's takes nsh from Git; the app's workspace
+        // redirects that to the checkout it takes nsh from by path.
+        let app_dir = dir.join("app");
+        let native = app_dir.join("native");
+        write_crate(
+            &native,
+            "patched-app",
+            "",
+            &format!("nsh-core = {{ path = {:?} }}\n", path_of("nsh-core")),
+        );
+        write_crate(&app_dir.join("other"), "other", "", "");
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"native\"]\nresolver = \"3\"\n\n\
+                 [patch.\"https://example.invalid/nsh\"]\nnsh-testing = {{ path = {:?} }}\n\n\
+                 [patch.\"https://example.invalid/other\"]\nother = {{ path = \"other\" }}\n",
+                path_of("nsh-testing")
+            ),
+        )
+        .unwrap();
+        let crates = [AppCrate {
+            package: "patched-app".into(),
+            dir: native.clone(),
+            features: Vec::new(),
+            link: Link::Listed,
+        }];
+        let nsh = Nsh::of(&crates).unwrap();
+        let roots = super::workspace_roots(&crates).unwrap();
+        assert_eq!(nsh, Nsh::Source(checkout.clone()));
+        assert_eq!(roots.len(), 1);
+        assert_eq!(
+            dunce::canonicalize(&roots[0]).unwrap(),
+            dunce::canonicalize(app_dir.join("Cargo.toml")).unwrap()
+        );
+        let patched = super::patched_sources(&roots);
+        // The table naming no nsh crate stays the app's own.
+        assert_eq!(patched, ["https://example.invalid/nsh"]);
+        let mut app = app(&app_dir, &[("patched-app", native)], None);
+        app.nsh = nsh;
+        app.patched = patched;
+        app.write_workspace().unwrap();
+        let manifest = std::fs::read_to_string(app.workspace.join("Cargo.toml")).unwrap();
+        let table = |header: &str| -> String {
+            manifest
+                .lines()
+                .skip_while(|l| *l != header)
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .map(|l| format!("{l}\n"))
+                .collect()
+        };
+        let crates_io = table("[patch.crates-io]");
+        assert!(
+            crates_io.contains(&format!(
+                "nsh-testing = {{ path = {:?} }}",
+                path_of("nsh-testing")
+            )),
+            "{manifest}"
+        );
+        assert_eq!(table("[patch.\"https://example.invalid/nsh\"]"), crates_io);
+        assert!(!manifest.contains("example.invalid/other"), "{manifest}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patched_sources_are_the_app_s_patches_of_nsh_in_any_form() {
+        let dir = std::env::temp_dir().join(format!("nsh-rust-patch-forms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = |name: &str, text: &str| {
+            let path = dir.join(name).join("Cargo.toml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let roots = [
+            root(
+                "table",
+                "[workspace]\n[patch.\"https://example.invalid/b\"]\nnsh-core = { path = \"x\" }\n\
+                 [patch.crates-io]\nnsh-core = { path = \"x\" }\n",
+            ),
+            root(
+                "dotted",
+                "patch.\"https://example.invalid/a\".nsh-base = { path = \"x\" }\n\
+                 patch.my-registry.nsh-js.path = \"x\"\n\
+                 patch.\"https://example.invalid/b\" = { nsh-base = { path = \"x\" } }\n\
+                 [workspace]\n",
+            ),
+            root(
+                "none",
+                "[workspace]\n[patch.\"https://example.invalid/c\"]\nserde = { path = \"x\" }\n",
+            ),
+            dir.join("missing/Cargo.toml"),
+        ];
+        // Each once, by manifest and then by name, without crates.io or what
+        // patches no nsh crate; a manifest that cannot be read adds none.
+        assert_eq!(
+            super::patched_sources(&roots),
+            [
+                "https://example.invalid/b",
+                "https://example.invalid/a",
+                "my-registry"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_without_patches_of_nsh_gets_the_same_workspace() {
+        let dir = std::env::temp_dir().join(format!("nsh-rust-unpatched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let checkout =
+            dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+        let native = dir.join("app/native");
+        let core = checkout.join("crates/nsh-core");
+        write_crate(
+            &native,
+            "unpatched-app",
+            "",
+            &format!("nsh-core = {{ path = {:?} }}\n", core.to_string_lossy()),
+        );
+        let crates = [AppCrate {
+            package: "unpatched-app".into(),
+            dir: native.clone(),
+            features: Vec::new(),
+            link: Link::Listed,
+        }];
+        let nsh = Nsh::of(&crates).unwrap();
+        let roots = super::workspace_roots(&crates).unwrap();
+        assert!(super::patched_sources(&roots).is_empty());
+        let mut app = app(&dir.join("app"), &[("unpatched-app", native)], None);
+        app.nsh = nsh;
+        let manifest = || {
+            app.write_workspace_manifest(&app.workspace, "[workspace]\n", false)
+                .unwrap();
+            std::fs::read_to_string(app.workspace.join("Cargo.toml")).unwrap()
+        };
+        let before = manifest();
+        let crates_io = before.find("\n[patch.crates-io]\n").unwrap();
+        assert_eq!(
+            before[crates_io..].matches("[patch.").count(),
+            1,
+            "{before}"
+        );
+        assert!(
+            before.contains(&format!(
+                "nsh-platform-web = {{ path = {:?} }}\n",
+                // Joined part by part, as `nsh_crate` builds it: one
+                // `join("crates/nsh-platform-web")` keeps its `/` on Windows,
+                // so the expected path read `…\crates/nsh-platform-web`
+                // there while the manifest has `…\crates\nsh-platform-web`.
+                checkout
+                    .join("crates")
+                    .join("nsh-platform-web")
+                    .to_string_lossy()
+            )),
+            "{before}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 
 #[cfg(test)]

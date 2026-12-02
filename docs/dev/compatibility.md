@@ -219,3 +219,20 @@ step in a script.
 
 The host side (the iOS and Android SDKs, `nsh.h`, `AppView`) is the host app's API, rebuilt with each NSH update; it
 follows the crates' versions and is outside these records.
+
+## The gpui-agent line's accepted breaks from upstream 0.7.x
+
+This repository is the gpui-agent line: upstream NSH plus the doors and platform work its apps use. Where the line
+takes upstream 0.7.2's behavior over what the line before the merge did, the break is accepted and recorded here:
+
+- **Off the desktops, `<Window>` renders its content** while open, as part of the app's one surface (upstream's
+  semantics), where the line before the merge rendered nothing. `Window.get` and `focusedWindow()` are null there,
+  and `Window.open` throws `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
+- **`icon.android` replaces `android.adaptiveIcon`** in `nsh.json` (upstream's key, with the same fields). The old
+  key is still read as a deprecated alias; new apps use `icon.android`.
+- **`speech` moved from `nsh-core` to `nsh-extra`** (upstream's layout): consumers depending on the core feature
+  depend on `nsh-extra/speech` instead.
+
+The line's own additions never take an opcode or event-code number upstream uses: upstream's numbers are never
+moved; additions take numbers upstream does not use, from the top down, marked as fork additions where they are
+encoded (see `crates/nsh-platform-android/src/encode.rs` `DeviceAuth`).
