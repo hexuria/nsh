@@ -56,7 +56,22 @@ jobs:
       - name: Test formula generation
         run: python3 -m unittest discover -s .github/packages -v
 
+      # A fork without a release of its own cannot verify the formula
+      # against one: the steps that read the release run only when there
+      # is one.
+      - name: Probe for a release
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view -R "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; then
+            echo "has-release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-release=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate the release formula
+        if: steps.probe.outputs.has-release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -73,6 +88,7 @@ jobs:
             --sums formula/sums --repository "$GITHUB_REPOSITORY" --output formula/nsh.rb
 
       - name: Verify both release archives
+        if: steps.probe.outputs.has-release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -85,6 +101,7 @@ jobs:
           shasum -a 256 -c "$GITHUB_WORKSPACE/formula/sums/nsh-linux-x86_64.tar.gz.sha256"
 
       - name: Install and test the generated formula
+        if: steps.probe.outputs.has-release == 'true'
         run: |
           test "$(uname -m)" = arm64
           brew tap-new --no-git longbridge/tap
@@ -96,6 +113,7 @@ jobs:
           brew test longbridge/tap/nsh
 
       - uses: actions/upload-artifact@v4
+        if: steps.probe.outputs.has-release == 'true'
         with:
           name: nsh-homebrew-formula
           path: formula/
