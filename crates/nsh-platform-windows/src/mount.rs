@@ -480,6 +480,13 @@ impl Mounter {
             // Carried out from the `SetSelectionAt` the core sends after it.
             Command::SetSelection { .. } => {}
             Command::SetSelectionAt { start, end, count } => {
+                if let Some(view) = view
+                    && !self.stale_values.contains(&id)
+                {
+                    crate::text_input::set_selection(view, *start, *end, *count);
+                }
+            }
+            Command::ClearSelection => {
                 if let Some(view) = view {
                     crate::selectable_view::clear_in(view);
                 }

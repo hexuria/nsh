@@ -77,6 +77,7 @@ use nsh_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    geom::Mat4,
     surface::Surface,
     view::{ItemPointer, Native, NshView, ViewState},
 };

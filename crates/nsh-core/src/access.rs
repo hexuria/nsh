@@ -549,7 +549,7 @@ impl MediaFiles {
             // link out of the root by the next), as `authorize_file`
             // resolves: a link whose target does not exist is refused, not
             // taken for a file to come.
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             RESOLVES.with(|n| n.set(n.get() + 1));
             let real = resolved_path(&path).ok()?;
             let holds = |roots: &[(PathBuf, PathBuf)]| {
@@ -562,7 +562,7 @@ impl MediaFiles {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     /// How many local media paths this thread resolved on the disk (a
     /// test's evidence that a path outside the roots was not).
@@ -570,7 +570,7 @@ thread_local! {
 }
 
 /// How many local media paths this thread has resolved on the disk.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn resolves() -> usize {
     RESOLVES.with(std::cell::Cell::get)
 }

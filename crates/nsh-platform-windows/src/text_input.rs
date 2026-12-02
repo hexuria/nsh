@@ -2434,11 +2434,15 @@ pub(crate) fn tab_to(view: &NshView) {
     }
 }
 
-/// `setSelection` (UTF-16 offsets).
-pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
+/// `setSelection` (UTF-16 offsets), unless the user edited since JS saw
+/// `count`.
+pub(crate) fn set_selection(view: &NshView, start: u32, end: u32, count: u32) {
     let Some(input) = input_of(view) else {
         return;
     };
+    if count < input.count.get() {
+        return;
+    }
     let mut range = windows::Win32::UI::Controls::RichEdit::CHARRANGE {
         cpMin: start.min(i32::MAX as u32) as i32,
         cpMax: end.min(i32::MAX as u32) as i32,
@@ -4598,7 +4602,11 @@ mod tests {
             },
             MountItem::Command {
                 id: 30,
-                command: Command::SetSelection { start: 1, end: 1 },
+                command: Command::SetSelectionAt {
+                    start: 1,
+                    end: 1,
+                    count: 0,
+                },
             },
         ]);
         assert_eq!(input.text(), "ab", "the stale value is dropped");
@@ -4608,9 +4616,14 @@ mod tests {
             "the caret stays after the typing"
         );
         // A selection on its own still applies.
+        let count = input.count.get();
         apply(&[MountItem::Command {
             id: 30,
-            command: Command::SetSelection { start: 1, end: 1 },
+            command: Command::SetSelectionAt {
+                start: 1,
+                end: 1,
+                count,
+            },
         }]);
         assert_eq!(input.selection(), (1, 1));
         // The focus map outlives the test: it must not hold the view.

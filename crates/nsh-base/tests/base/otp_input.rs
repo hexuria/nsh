@@ -153,7 +153,6 @@ fn Alphanumeric() -> impl IntoElement {
 }
 
 /// A six-digit code whose field its help line describes.
-
 /// A code field the app describes by its help line.
 #[component]
 fn DescribedCode() -> impl IntoElement {
