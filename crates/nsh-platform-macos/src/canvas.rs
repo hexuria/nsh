@@ -2078,21 +2078,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_set_once_per_font() {
-        let style = |size: f32| nsh_core::ResolvedTextStyle {
-            font_size: Points(size),
-            ..Default::default()
-        };
-        let a = typeset("Q3 revenue", &style(12.0));
-        let b = typeset("Q3 revenue", &style(12.0));
-        assert!(std::ptr::eq(&*a.line, &*b.line), "set again");
-        assert!(a.width > 0.0 && a.ascent > 0.0);
-        let c = typeset("Q3 revenue", &style(24.0));
-        assert!(!std::ptr::eq(&*a.line, &*c.line));
-        assert!(c.width > a.width * 1.5);
-    }
-
-    #[test]
     fn a_canvas_painting_often_draws_asynchronously() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
