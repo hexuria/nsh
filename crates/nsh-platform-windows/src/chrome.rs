@@ -2523,6 +2523,7 @@ fn choose(
 }
 
 /// Chooses an application-menu item for the surface's own window.
+#[cfg(feature = "dev")]
 pub(crate) fn choose_action(
     surface: &Rc<Surface>,
     id: u32,
