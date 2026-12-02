@@ -41,6 +41,8 @@ pub mod proxy;
 pub mod receiver;
 mod selectable_view;
 mod shader;
+#[cfg(feature = "dev")]
+mod surface;
 mod svg;
 mod text;
 
@@ -53,6 +55,8 @@ pub use nsh_core::element::Registry;
 /// What [`root!`] gives.
 pub use nsh_engine::Root;
 pub use presenting::{native_view, presenting_activity};
+#[cfg(feature = "dev")]
+pub use surface::AndroidSurface;
 
 /// The UI sets apps import ([`set_ui_sets`]; by default `nsh/base`).
 static UI_SETS: std::sync::RwLock<Option<Vec<nsh_core::element::Registry>>> =
