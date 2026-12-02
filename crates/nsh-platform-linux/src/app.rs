@@ -308,6 +308,21 @@ impl AppView {
         self.surface.open_url(url);
     }
 
+    /// Registers the observer the application menu reports to when it
+    /// changes: a module rendering the menu outside the window (a global
+    /// menu) follows it. The observer runs on the main thread; one at a
+    /// time, a new one replaces it. `None` stops the reports.
+    pub fn set_menu_observer(&self, observer: Option<Box<dyn Fn(&[nsh_core::desktop::MenuItem])>>) {
+        crate::chrome::set_menu_observer(&self.surface, observer);
+    }
+
+    /// Activates the application menu's item `id`, as the user choosing
+    /// it: its role runs as the platform carries it out, the app hears
+    /// about the rest. Answers whether the menu has the item.
+    pub fn activate_menu_item(&self, id: u32) -> bool {
+        crate::chrome::activate_menu_item(&self.surface, id)
+    }
+
     /// The widget to put in a window.
     pub fn widget(&self) -> gtk::Widget {
         self.outer.clone().upcast()

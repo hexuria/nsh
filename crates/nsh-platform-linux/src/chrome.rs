@@ -81,6 +81,9 @@ pub(crate) struct Chrome {
     controls: RefCell<Option<(gtk::WindowControls, gtk::WindowControls)>>,
     /// The application menu.
     menu: RefCell<Option<Arc<[MenuItem]>>>,
+    /// The module watching the application menu
+    /// ([`crate::app::AppView::set_menu_observer`]).
+    menu_observer: RefCell<Option<Box<dyn Fn(&[MenuItem])>>>,
     /// The app's context menu shown, and its items (`nsh test --target
     /// linux` chooses from it).
     #[cfg(feature = "dev")]
@@ -191,6 +194,11 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
                 nsh_core::desktop::MenuLabels::default().title_menus(&mut bar);
                 bar.into()
             });
+            if let Some(observer) = &*c.menu_observer.borrow() {
+                if let Some(items) = &*c.menu.borrow() {
+                    observer(items);
+                }
+            }
             if let Some(window) = window(surface) {
                 install_menu(surface, &window);
             }
@@ -924,6 +932,58 @@ fn popup(surface: &Rc<Surface>, items: &[MenuItem], at: Option<(f32, f32)>) {
     menu.popup();
 }
 
+/// The item `id`'s role in the menu, looking through the submenus:
+/// `Some(None)` for an item without one. `None`: no such item.
+fn menu_item_role(items: &[MenuItem], id: u32) -> Option<Option<MenuRole>> {
+    for item in items {
+        match item {
+            MenuItem::Action(action) if action.id == id => return Some(action.role),
+            MenuItem::Submenu { items, .. } => {
+                if let Some(role) = menu_item_role(items, id) {
+                    return Some(role);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Registers the observer the surface's application menu reports to when
+/// it changes: a module rendering the menu outside the window (a global
+/// menu) follows it. The observer runs on the main thread; one observer
+/// at a time, a new one replaces it. `None` stops the reports.
+pub(crate) fn set_menu_observer(
+    surface: &Surface,
+    observer: Option<Box<dyn Fn(&[MenuItem])>>,
+) {
+    if let Some(items) = &*surface.chrome.menu.borrow() {
+        if let Some(observer) = &observer {
+            observer(items);
+        }
+    }
+    *surface.chrome.menu_observer.borrow_mut() = observer;
+}
+
+/// Activates the application menu's item `id`, as the user choosing it:
+/// its role runs as the platform carries it out, the app hears about the
+/// rest. Answers whether the menu has the item.
+pub(crate) fn activate_menu_item(surface: &Rc<Surface>, id: u32) -> bool {
+    let role = surface
+        .chrome
+        .menu
+        .borrow()
+        .as_deref()
+        .and_then(|items| menu_item_role(items, id));
+    match role {
+        Some(role) => {
+            choose(surface, id, role);
+            true
+        }
+        None => false,
+    }
+}
+
 /// An item was chosen: the platform carries out its role, the app hears
 /// about the rest.
 pub(crate) fn choose(surface: &Rc<Surface>, id: u32, role: Option<MenuRole>) {
@@ -983,5 +1043,45 @@ pub(crate) fn choose(surface: &Rc<Surface>, id: u32, role: Option<MenuRole>) {
             EventKind::Menu,
             EventPayload::Map(vec![("id", PayloadValue::Number(id as f64))]),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+fn menu_action(id: u32, role: Option<MenuRole>) -> MenuItem {
+        MenuItem::Action(nsh_core::desktop::MenuAction {
+            id,
+            label: String::new(),
+            shortcut: None,
+            enabled: true,
+            checked: None,
+            role,
+            when: nsh_core::keymap::When::Auto,
+            icon: None,
+            symbol: None,
+            destructive: false,
+        })
+    }
+
+    /// The activation lookup finds an item through the submenus, reports
+    /// its role or the lack of one, and answers None for an item the menu
+    /// does not have.
+    #[test]
+    fn the_menu_item_lookup_sees_through_the_submenus() {
+        let items = vec![
+            menu_action(1, None),
+            MenuItem::Submenu {
+                label: "sub".into(),
+                enabled: true,
+                items: vec![menu_action(2, Some(MenuRole::Copy))],
+                icon: None,
+                symbol: None,
+                inline: false,
+            },
+        ];
+        assert_eq!(menu_item_role(&items, 1), Some(None));
+        assert_eq!(menu_item_role(&items, 2), Some(Some(MenuRole::Copy)));
+        assert_eq!(menu_item_role(&items, 3), None);
     }
 }
