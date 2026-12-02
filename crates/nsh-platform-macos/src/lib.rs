@@ -22,9 +22,9 @@
 
 #![cfg(target_os = "macos")]
 
-mod access;
+pub mod access;
 #[cfg(feature = "dev")]
-mod agent;
+pub mod agent;
 mod animation;
 mod app;
 mod blur;
@@ -34,16 +34,16 @@ mod chrome;
 mod decor;
 #[cfg(feature = "dev")]
 pub mod dev;
-mod file_drop;
+pub mod file_drop;
 mod file_requests;
 mod fps;
 mod global_shortcut;
 mod gpu;
 mod gpu_view;
 mod image;
-mod input;
+pub mod input;
 mod keyboard;
-mod keymap;
+pub mod keymap;
 mod login_item;
 mod mount;
 mod native;
@@ -53,23 +53,24 @@ mod panels;
 mod picker;
 mod presenting;
 mod screen_color;
-mod scroll;
+pub mod scroll;
 mod selectable_view;
 mod shader;
 mod sight;
 // Shared with iOS.
 use nsh_platform_apple::{audio, notifications};
-mod surface;
+// The surface doors a development tool reads (feature dev), so it is public.
+pub mod surface;
 #[cfg(feature = "dev")]
-mod synth;
+pub mod synth;
 mod system;
 mod text;
-mod text_input;
+pub mod text_input;
 mod transition;
 mod tray;
-mod view;
+pub mod view;
 mod visual;
-mod window;
+pub mod window;
 mod window_state;
 
 pub use nsh_core::platform::{Appearance, Locale};
