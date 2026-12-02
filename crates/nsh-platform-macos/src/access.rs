@@ -420,6 +420,7 @@ pub enum Ax {
     Text,
     /// A text field.
     TextField,
+    /// An image.
     Image,
     /// A group.
     Group,
