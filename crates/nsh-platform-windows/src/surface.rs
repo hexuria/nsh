@@ -148,7 +148,7 @@ impl DevSurfaceRef<'_> {
 
     /// Chooses an application menu action without a menu area.
     pub fn choose_menu_action(&self, id: u32, role: Option<nsh_core::desktop::MenuRole>) {
-        crate::chrome::choose(self.surface, id, role, None);
+        crate::chrome::choose_action(self.surface, id, role, None);
     }
 
     /// Whether Windows supports this menu role.
@@ -844,19 +844,11 @@ impl Surface {
             s.frame.size.width.0 = width;
             s.frame.size.height.0 = height;
         }
-        self.control(|c| c.resize(Size::new(Points(width), Points(height))));
-        self.window_environment();
-        let mut env = self.environment.get();
-        env.window = Size::new(Points(width), Points(height));
-        env.pixel_ratio = scale;
-        self.environment.set(env);
         if self.control.borrow().is_some() {
             self.layout_pending.set(Some((width, height)));
         }
-        self.control(|c| {
-            c.resize(Size::new(Points(width), Points(height)));
-            c.set_environment(env);
-        });
+        self.control(|c| c.resize(Size::new(Points(width), Points(height))));
+        self.window_environment();
         crate::navigation::surface_resized(self, width, height);
         crate::system::surface_resized(self, width, height);
         for f in self.on_resized.borrow().iter() {
@@ -1280,19 +1272,18 @@ impl Surface {
                     f();
                 }
             }
-            Message::Resized(..) => self.resize_late.set(false),
-            // A module's main-thread function: this surface is current
-            // while it runs (`crate::element_bounds`, `crate::presenting_window`).
-            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
-            Message::Resized(size) => {
+            Message::Resized(id, size) => {
                 self.resize_late.set(false);
                 // A late report of an earlier, equal size (A, B, A) clears this
                 // too early; telling them apart needs a resize generation.
-                if self.layout_pending.get() == Some((size.width.0, size.height.0)) {
+                if id == ROOT_ID && self.layout_pending.get() == Some((size.width.0, size.height.0))
+                {
                     self.layout_pending.set(None);
                 }
             }
-            Message::Run(task) => task.run(),
+            // A module's main-thread function: this surface is current
+            // while it runs (`crate::element_bounds`, `crate::presenting_window`).
+            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
         }
         false
     }
@@ -2207,9 +2198,15 @@ mod tests {
         surface.layout_pending.set(Some((320.0, 240.0)));
         assert!(view.layout_pending());
         assert!(!surface.animating(), "layout must not change test settling");
-        surface.handle(Message::Resized(Size::new(Points(640.0), Points(480.0))));
+        surface.handle(Message::Resized(
+            ROOT_ID,
+            Size::new(Points(640.0), Points(480.0)),
+        ));
         assert!(view.layout_pending());
-        surface.handle(Message::Resized(Size::new(Points(320.0), Points(240.0))));
+        surface.handle(Message::Resized(
+            ROOT_ID,
+            Size::new(Points(320.0), Points(240.0)),
+        ));
         assert!(!view.layout_pending());
         surface.layout_pending.set(Some((640.0, 480.0)));
         surface.stop();
