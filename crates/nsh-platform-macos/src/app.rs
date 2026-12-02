@@ -1492,7 +1492,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
     // The host never shows: the app opens the windows it declares.
     let shown = !held && launch.visible_at_launch();
     if shown {
-        show_launched(&window, view.surface(), options.background, launch);
+        show_launched(&window, view.surface(), options.background, Launch::of(&options));
     }
     let view_surface = view.surface().clone();
     RUNNING.with(|r| {
