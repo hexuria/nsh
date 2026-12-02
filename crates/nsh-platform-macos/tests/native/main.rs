@@ -108,6 +108,8 @@ mod refresh_dismiss;
 mod removed_focus;
 #[cfg(target_os = "macos")]
 mod scaled_input;
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod secure_focus;
 #[cfg(target_os = "macos")]
 mod scroll_indicator_layout;
 #[cfg(target_os = "macos")]
@@ -252,6 +254,9 @@ fn main() {
                 fps_collapse::run();
             } else if std::env::var_os("NSH_SCALED_INPUT_CHECK_ONLY").is_some() {
                 scaled_input::run();
+            } else if std::env::var_os("NSH_SECURE_FOCUS_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                secure_focus::run();
             } else if std::env::var_os("NSH_ZOOM_CHECK_ONLY").is_some()
                 || std::env::var_os("NSH_ZOOM_PINCH_CHECK_ONLY").is_some()
             {
