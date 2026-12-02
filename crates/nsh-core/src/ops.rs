@@ -4419,9 +4419,7 @@ pub enum Op {
 
 #[cfg(test)]
 mod tests {
-    use super::EventKind;
-
-    use super::{Point, Points, PointerType, TouchEvent, TouchPhase, TouchPoint};
+    use super::{EventKind, Point, PointerType, Points, TouchEvent, TouchPhase, TouchPoint};
 
     fn pen_move(x: f32, pressure: f32, timestamp: f64) -> TouchEvent {
         let page = Point {

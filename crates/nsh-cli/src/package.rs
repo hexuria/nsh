@@ -1181,9 +1181,7 @@ pub(crate) fn read_config(entry: &Path) -> anyhow::Result<AppConfig> {
     // The fork's `android.adaptiveIcon` key, deprecated: read it as
     // `icon.android` when that does not set one.
     if let Some(adaptive) = config.android.adaptive_icon.take() {
-        ignored.push(
-            "android.adaptiveIcon is deprecated: use icon.android (same keys)".to_owned()
-        );
+        ignored.push("android.adaptiveIcon is deprecated: use icon.android (same keys)".to_owned());
         let has_android_icon = matches!(
             &config.icon,
             Some(AppIcon::Platforms(icons)) if icons.contains_key("android")
@@ -1201,10 +1199,8 @@ pub(crate) fn read_config(entry: &Path) -> anyhow::Result<AppConfig> {
                     if let Some(AppIcon::All(path)) = other {
                         for platform in AppIcon::PLATFORMS {
                             if platform != "android" {
-                                icons.insert(
-                                    platform.to_owned(),
-                                    PlatformIcon::Image(path.clone()),
-                                );
+                                icons
+                                    .insert(platform.to_owned(), PlatformIcon::Image(path.clone()));
                             }
                         }
                     }

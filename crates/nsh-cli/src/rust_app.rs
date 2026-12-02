@@ -7599,7 +7599,6 @@ panic = \"abort\"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }
 
 #[cfg(test)]
