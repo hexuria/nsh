@@ -168,6 +168,14 @@ struct State {
 const KEPT_ERRORS: usize = 64;
 
 impl Model {
+    /// Resets the model for an engine replacement: the queued setup drops
+    /// and the state starts over.
+    pub fn reset(&self) {
+        self.setup.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *self.lock() = State::default();
+        self.changed.notify_all();
+    }
+
     /// Takes in a batch the host applied (on its main thread, after
     /// applying it).
     pub fn apply(&self, batch: &MountBatch) {
@@ -190,6 +198,15 @@ impl Model {
         self.changed.notify_all();
     }
 
+    /// The app requested a JavaScript animation frame. A frame alone is
+    /// not activity: the app is quiet once its batches stop, as on hosts
+    /// that report no frames ([`Agent::settled`]). An animation that
+    /// renders each frame keeps sending batches, and a step waits
+    /// [`SETTLE`] at most for it, as there.
+    pub fn frame(&self) {
+        self.changed.notify_all();
+    }
+
     /// The app threw `message` (an exception that escaped a callback, a
     /// bundle that did not load): the step taken meanwhile fails with it.
     pub fn error(&self, message: impl Into<String>) {
@@ -200,6 +217,13 @@ impl Model {
         state.errors.push(message.into());
         drop(state);
         self.changed.notify_all();
+    }
+
+    /// Reads the screen the applied batches built ([`Model::apply`]). The
+    /// model is held while `read` runs, so a batch the host applies waits
+    /// for it.
+    pub fn screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
+        read(&self.lock().screen)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -464,6 +488,10 @@ pub struct Activity {
 /// the host), or one asked about through the host ([`RemoteScene`]: the
 /// web, whose agent runs in `nsh`).
 pub trait Scene: Send + Sync {
+    /// Copies the host's mounted views and application commands.
+    fn screen_snapshot(&self) -> Result<crate::snapshot::ScreenSnapshot, String> {
+        Err("this host provides no mounted-view snapshot".into())
+    }
     /// How busy the app is.
     fn activity(&self) -> Result<Activity, String>;
     /// Waits until a batch after the `seen`th came or the app threw,
@@ -597,6 +625,9 @@ pub trait Scene: Send + Sync {
 }
 
 impl Scene for Model {
+    fn screen_snapshot(&self) -> Result<crate::snapshot::ScreenSnapshot, String> {
+        Ok(self.screen(Screen::snapshot))
+    }
     fn input_value_text(&self, selector: &str) -> Result<Option<String>, String> {
         let state = self.lock();
         let Some(id) = state.screen.input_id(selector)? else {
@@ -919,6 +950,7 @@ pub fn answer(model: &Model, step: &TestStep) -> Option<Result<serde_json::Value
         TestStep::Dialogs => model.dialogs().and_then(|d| json(to_value(d))),
         TestStep::PendingDialog => model.pending_dialog().and_then(|d| json(to_value(d))),
         TestStep::Scene { query } => match query {
+            SceneQuery::ScreenSnapshot => model.screen_snapshot().and_then(|s| json(to_value(s))),
             SceneQuery::Activity => model.activity().map(|a| {
                 serde_json::json!({
                     "batches": a.batches,
@@ -977,6 +1009,10 @@ pub struct RemoteScene {
 }
 
 impl RemoteScene {
+    /// Reads the host's owned mounted-view snapshot.
+    pub fn screen_snapshot(&self) -> Result<crate::snapshot::ScreenSnapshot, String> {
+        self.query(SceneQuery::ScreenSnapshot)
+    }
     /// Asks through `ask`, which takes a step on the host and gives its
     /// value.
     pub fn new(
@@ -1006,6 +1042,9 @@ impl RemoteScene {
 }
 
 impl Scene for RemoteScene {
+    fn screen_snapshot(&self) -> Result<crate::snapshot::ScreenSnapshot, String> {
+        RemoteScene::screen_snapshot(self)
+    }
     fn input_value_text(&self, selector: &str) -> Result<Option<String>, String> {
         self.query(SceneQuery::InputValueText {
             selector: selector.into(),
@@ -1770,6 +1809,62 @@ fn is_still(settled: Option<u64>, activity: Activity, changing: bool) -> bool {
         && !changing
 }
 
+/// A surface a development host opened, as [`surface_opened`] hands it to
+/// the hook a development tool set ([`set_surface_hook`]).
+#[non_exhaustive]
+pub struct OpenedSurface<'a> {
+    /// The platform's handle on the surface: a type its platform crate
+    /// exports, which the hook downcasts.
+    pub surface: &'a dyn std::any::Any,
+}
+
+impl<'a> OpenedSurface<'a> {
+    /// The surface `surface` (the platform's handle on it).
+    pub fn new(surface: &'a dyn std::any::Any) -> Self {
+        OpenedSurface { surface }
+    }
+}
+
+/// What a hook attached to an opened surface ([`set_surface_hook`]): the
+/// host hands [`SurfaceAttachment::model`] every batch it applies and every
+/// error of the app, as it does `nsh test`'s model, and drops the
+/// attachment when the surface closes.
+#[non_exhaustive]
+pub struct SurfaceAttachment {
+    /// The model the host keeps current for the hook, if it wants one.
+    pub model: Option<std::sync::Arc<Model>>,
+    /// What the hook keeps while the surface is open (dropped with it).
+    pub guard: Box<dyn std::any::Any>,
+}
+
+impl SurfaceAttachment {
+    /// An attachment keeping `model` current and `guard` alive.
+    pub fn new(model: Option<std::sync::Arc<Model>>, guard: Box<dyn std::any::Any>) -> Self {
+        SurfaceAttachment { model, guard }
+    }
+}
+
+/// A function development hosts call when a surface opens
+/// ([`set_surface_hook`]).
+pub type SurfaceHook = fn(&OpenedSurface<'_>) -> Option<SurfaceAttachment>;
+
+static SURFACE_HOOK: std::sync::OnceLock<SurfaceHook> = std::sync::OnceLock::new();
+
+/// Sets the function a development host calls each time it opens a
+/// surface ([`surface_opened`]), once per process: the hook of a tool
+/// linked into the host (an app's crate, or a module it installs). `Err`
+/// gives `hook` back when one is set already.
+pub fn set_surface_hook(hook: SurfaceHook) -> Result<(), SurfaceHook> {
+    SURFACE_HOOK.set(hook)
+}
+
+/// Called by a development host when `surface` opens: what the hook
+/// ([`set_surface_hook`]) attached to it, `None` without a hook or when it
+/// attaches nothing.
+pub fn surface_opened(surface: &OpenedSurface<'_>) -> Option<SurfaceAttachment> {
+    SURFACE_HOOK.get().and_then(|hook| hook(surface))
+}
+
 /// Takes test steps on a host's app ([`Model`], [`Native`]).
 pub struct Agent {
     scene: std::sync::Arc<dyn Scene>,
@@ -2063,6 +2158,7 @@ impl Agent {
         let json = |r: Result<Value, serde_json::Error>| r.map_err(|e| e.to_string());
         let scene = &*self.scene;
         match query {
+            SceneQuery::ScreenSnapshot => scene.screen_snapshot().and_then(|s| json(to_value(s))),
             SceneQuery::Activity => scene.activity().map(|a| {
                 serde_json::json!({
                     "batches": a.batches,
@@ -3099,6 +3195,24 @@ mod tests {
             Ok(())
         }
         fn quit(&self) {}
+    }
+
+    #[test]
+    fn a_surface_hook_attaches_to_the_surfaces_hosts_open() {
+        assert!(surface_opened(&OpenedSurface::new(&7_u32)).is_none());
+        fn hook(opened: &OpenedSurface<'_>) -> Option<SurfaceAttachment> {
+            let id = *opened.surface.downcast_ref::<u32>()?;
+            Some(SurfaceAttachment::new(
+                Some(Arc::new(Model::default())),
+                Box::new(id),
+            ))
+        }
+        assert!(set_surface_hook(hook).is_ok());
+        assert!(set_surface_hook(hook).is_err());
+        let attached = surface_opened(&OpenedSurface::new(&7_u32)).unwrap();
+        assert!(attached.model.is_some());
+        assert_eq!(attached.guard.downcast_ref::<u32>(), Some(&7));
+        assert!(surface_opened(&OpenedSurface::new(&"not a surface")).is_none());
     }
 
     #[test]

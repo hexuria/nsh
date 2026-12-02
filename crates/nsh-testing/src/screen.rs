@@ -313,6 +313,14 @@ struct View {
     sheet: Option<SheetState>,
     /// Its `role`.
     role: AccessibilityRole,
+    /// Its `accessibilityHint`.
+    accessibility_hint: Option<Arc<str>>,
+    /// Its `accessibilityValue`.
+    accessibility_value: Option<nsh_core::AccessibilityValue>,
+    /// Its `accessible`: it is one element for assistive technologies.
+    accessible: Option<bool>,
+    /// It and its subtree are hidden from assistive technologies.
+    accessibility_hidden: bool,
     /// It takes no presses (`disabled`, its accessibility state).
     disabled: bool,
     /// `focusable`: `Some(true)` makes it a stop of Tab, `Some(false)` keeps
@@ -455,6 +463,146 @@ pub struct AccessibilityNode {
     pub description: Option<String>,
     /// The views inside it that have a role or a label, in tree order.
     pub children: Vec<AccessibilityNode>,
+}
+
+/// A view as the screen mirrors it from the batches the host applied
+/// ([`Screen::mounted`]): the props it was mounted with, read only.
+#[derive(Debug, Clone, Copy)]
+pub struct MountedView<'a>(&'a View);
+
+impl<'a> MountedView<'a> {
+    /// Its kind, `None` for a view the core never created.
+    pub fn kind(&self) -> Option<ViewKind> {
+        self.0.kind
+    }
+
+    /// The view it was inserted into.
+    pub fn parent(&self) -> Option<NodeId> {
+        self.0.parent
+    }
+
+    /// The events it listens to.
+    pub fn events(&self) -> EventMask {
+        self.0.events
+    }
+
+    /// Its `testID`.
+    pub fn test_id(&self) -> Option<&'a str> {
+        self.0.test_id.as_deref()
+    }
+
+    /// Its `accessibilityLabel`.
+    pub fn label(&self) -> Option<&'a str> {
+        self.0.label.as_deref()
+    }
+
+    /// The text a text view shows.
+    pub fn text(&self) -> Option<&'a str> {
+        self.0.text.as_deref()
+    }
+
+    /// Its frame in its parent's points (a canvas node's in its canvas's).
+    pub fn frame(&self) -> Bounds<Points> {
+        self.0.frame
+    }
+
+    /// The text an input holds.
+    pub fn input_text(&self) -> Option<&'a str> {
+        self.0.input.as_ref().map(|input| input.text.as_str())
+    }
+
+    /// An input whose text is masked (`secureTextEntry`).
+    pub fn secure(&self) -> bool {
+        self.0
+            .input
+            .as_ref()
+            .is_some_and(|input| input.config.secure)
+    }
+
+    /// It scrolls its content.
+    pub fn scrolls(&self) -> bool {
+        self.0.scroll.is_some()
+    }
+
+    /// It clips what it holds (`overflow: hidden`).
+    pub fn clips(&self) -> bool {
+        self.0.clips
+    }
+
+    /// It is hidden (`visibility: hidden`).
+    pub fn hidden(&self) -> bool {
+        self.0.hidden
+    }
+
+    /// It takes no presses (`disabled`).
+    pub fn disabled(&self) -> bool {
+        self.0.disabled
+    }
+
+    /// It is selected.
+    pub fn selected(&self) -> bool {
+        self.0.selected
+    }
+
+    /// Its `role`.
+    pub fn role(&self) -> AccessibilityRole {
+        self.0.role
+    }
+
+    /// Its `accessibilityState`.
+    pub fn accessibility_state(&self) -> AccessibilityState {
+        self.0.accessibility_state
+    }
+
+    /// Its `accessibilityHint`.
+    pub fn accessibility_hint(&self) -> Option<&'a str> {
+        self.0.accessibility_hint.as_deref()
+    }
+
+    /// Its `accessibilityValue`.
+    pub fn accessibility_value(&self) -> Option<&'a nsh_core::AccessibilityValue> {
+        self.0.accessibility_value.as_ref()
+    }
+
+    /// Its `accessible`.
+    pub fn accessible(&self) -> Option<bool> {
+        self.0.accessible
+    }
+
+    /// It and its subtree are hidden from assistive technologies.
+    pub fn accessibility_hidden(&self) -> bool {
+        self.0.accessibility_hidden
+    }
+
+    /// A node of a canvas's drawing, not a view of its own: its parent is
+    /// the canvas.
+    pub fn canvas_node(&self) -> bool {
+        self.0.canvas_node
+    }
+
+    /// The text span it is, for a span of a text that takes presses.
+    pub fn span(&self) -> Option<MountedSpan<'a>> {
+        self.0.span.as_ref().map(|span| MountedSpan {
+            view: span.view,
+            text: &span.text,
+            start: span.start,
+            end: span.end,
+        })
+    }
+}
+
+/// A span of a text that takes presses ([`MountedView::span`]).
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct MountedSpan<'a> {
+    /// The text view showing it.
+    pub view: NodeId,
+    /// Its characters.
+    pub text: &'a str,
+    /// Where they start in the view's text (UTF-16 units).
+    pub start: u32,
+    /// Where they end (exclusive).
+    pub end: u32,
 }
 
 /// A link of a text view's text ([`nsh_core::TextLink`]): a span that takes
@@ -768,6 +916,10 @@ impl Screen {
                 view.label = props.accessibility.label.clone();
                 view.role = props.accessibility.role;
                 view.disabled = props.accessibility.state.disabled;
+                view.accessibility_hint = props.accessibility.hint.clone();
+                view.accessibility_value = props.accessibility.value.clone();
+                view.accessible = props.accessibility.accessible;
+                view.accessibility_hidden = props.accessibility.hidden;
                 view.focusable = props.focusable;
                 view.tab_after = props.tab_after;
                 view.key_capture = props.key_capture.clone();
@@ -1725,6 +1877,48 @@ impl Screen {
     #[cfg(feature = "agent")]
     pub(crate) fn window_size(&self, root: NodeId) -> Option<Size<Points>> {
         self.window_sizes.get(&root).copied()
+    }
+
+    /// View `id` as it is mounted; `None` once it is detached (a `Remove`
+    /// takes it out of the hierarchy, a `Delete` drops it) or for a view
+    /// never mounted. The root reads as the mount items aimed at it built
+    /// it, with no props before the first one.
+    pub fn mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
+        static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
+        match self.nodes.get(&id) {
+            // The core never creates the root, but mount items aimed at it
+            // (a frame, a style) build its real state here; the static
+            // default is only what it reads as before the first one.
+            Some(view) if id == ROOT || view.parent.is_some() => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
+            _ => None,
+        }
+    }
+
+    /// The view `id` as a mounted-view snapshot reads it: even before an
+    /// insertion, but not after a native close.
+    #[cfg(feature = "agent")]
+    pub(crate) fn snapshot_mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
+        static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
+        if self.closed.contains(&id) {
+            return None;
+        }
+        match self.nodes.get(&id) {
+            Some(view) => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
+            None => None,
+        }
+    }
+
+    /// The views mounted in view `id`, in order.
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        self.children.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The screens stack `id` shows, bottom to top: [`Screen::children`]
+    /// without those a back popped.
+    pub fn stack_screens(&self, id: NodeId) -> Vec<NodeId> {
+        self.screens(id)
     }
 
     /// The screens stack `id` shows, bottom to top (without those a back
@@ -3138,7 +3332,7 @@ impl Screen {
     }
 
     /// The application menu the app set, if it set one.
-    pub(crate) fn app_menu(&self) -> Option<&[nsh_core::desktop::MenuItem]> {
+    pub fn app_menu(&self) -> Option<&[nsh_core::desktop::MenuItem]> {
         self.app_menu.as_deref()
     }
 
@@ -3184,9 +3378,31 @@ impl Screen {
     }
 
     /// The app's keyboard shortcuts (`nsh/keymap`).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
+    pub fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
         self.keymap.as_deref()
+    }
+
+    /// Copies the mounted views, hierarchy, shortcuts and application menu
+    /// into owned data. Views are ordered by id; child and stack order is retained.
+    #[cfg(feature = "agent")]
+    pub fn snapshot(&self) -> crate::snapshot::ScreenSnapshot {
+        use crate::snapshot::{KeyBindingSnapshot, MenuItemSnapshot, ScreenSnapshot, ViewSnapshot};
+        let mut ids: Vec<_> = self.nodes.keys().copied().chain([ROOT]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ScreenSnapshot {
+            root: ROOT,
+            views: ids
+                .into_iter()
+                .filter_map(|id| ViewSnapshot::read(self, id))
+                .collect(),
+            keymap: self
+                .keymap()
+                .map(|k| k.bindings().iter().map(KeyBindingSnapshot::from).collect()),
+            app_menu: self
+                .app_menu()
+                .map(|m| m.iter().map(MenuItemSnapshot::from).collect()),
+        }
     }
 
     /// Whether a JS responder keeps native drags from starting.
@@ -3793,6 +4009,46 @@ mod tests {
         screen
     }
 
+    /// The development reads of a mounted screen: a view as it was mounted,
+    /// the children in order, closed views gone, the keymap and the
+    /// application menu as installed.
+    #[test]
+    fn the_mounted_screen_reads_what_the_batches_built() {
+        let mut screen = Screen::default();
+        screen.apply(&batch(vec![
+            create(2, ViewKind::View),
+            create(4, ViewKind::Text),
+            frame(2, 0.0, 0.0, 200.0, 40.0),
+            insert(1, 2),
+            insert(2, 4),
+        ]));
+        // The root mounts with no props; a view reads back what it mounted with.
+        assert!(screen.mounted(1).is_some());
+        assert!(screen.mounted(1).unwrap().kind().is_none());
+        let view = screen.mounted(2).expect("view 2");
+        assert_eq!(view.kind(), Some(ViewKind::View));
+        assert_eq!(view.parent(), Some(1));
+        assert_eq!(view.frame().size.width.0, 200.0);
+        // Children in mounting order; a view never mounted reads None.
+        assert_eq!(screen.children(1), &[2]);
+        assert_eq!(screen.children(2), &[4]);
+        assert!(screen.mounted(99).is_none());
+        // Mount items aimed at the root build its real state: a frame the
+        // core sets on it reads back instead of the static default.
+        screen.apply(&batch(vec![frame(1, 0.0, 0.0, 500.0, 400.0)]));
+        let root = screen.mounted(1).expect("root");
+        assert_eq!(root.frame().size.width.0, 500.0);
+    }
+
+    #[test]
+    fn a_closed_view_is_no_longer_mounted() {
+        let mut screen = Screen::default();
+        screen.apply(&batch(vec![create(2, ViewKind::View), insert(1, 2)]));
+        assert!(screen.mounted(2).is_some());
+        screen.apply(&batch(vec![MountItem::Remove { id: 2 }]));
+        assert!(screen.mounted(2).is_none());
+        assert!(screen.children(1).is_empty());
+    }
     #[test]
     fn canvas_presses_skip_hidden_subtrees() {
         let mut screen = canvas_screen();
