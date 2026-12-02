@@ -1282,11 +1282,10 @@ unsafe extern "C" fn mobile_window_run(
     data: *mut JsValue,
 ) -> JsValue {
     // SAFETY: one data value (props).
-    let props = unsafe { *data };
-    if !window_is_open(cx, props) {
-        return qjs::JS_NULL;
-    }
-    get(cx, props, c"children")
+    let _ = unsafe { *data };
+    // Off the desktops a window is nothing, as the released API froze it:
+    // no content of it shows in the app's one surface.
+    qjs::JS_NULL
 }
 
 /// Whether a `<Window>`'s `open` (or `defaultOpen`) lets it open.
