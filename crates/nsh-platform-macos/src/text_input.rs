@@ -1852,6 +1852,10 @@ fn with_focused<R>(
             (area, area.ivars().get().cloned())
         } else if let Some(editor) = object.downcast_ref::<FieldEditor>() {
             (editor, field_ctx(editor))
+        } else if let Some(editor) = object.downcast_ref::<NSTextView>() {
+            // A secure field uses AppKit's own editor, not `FieldEditor`;
+            // its delegate is still the field being edited.
+            (editor, text_view_field_ctx(editor))
         } else {
             return Err("no input of the app has the focus".into());
         };
@@ -2103,11 +2107,16 @@ fn field_ctx_of(object: &AnyObject) -> Option<Ctx> {
     }
 }
 
-/// The input of the field `editor` edits (its delegate, while it edits).
-fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+/// The input a text view edits for a field (its delegate, while it edits).
+fn text_view_field_ctx(editor: &NSTextView) -> Option<Ctx> {
     let delegate = editor.delegate()?;
     let object: &AnyObject = ProtocolObject::as_ref(&*delegate);
     field_ctx_of(object)
+}
+
+/// The input of the field `editor` edits (its delegate, while it edits).
+fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+    text_view_field_ctx(editor)
 }
 
 /// The input of the field that owns `cell`.
