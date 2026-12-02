@@ -3376,7 +3376,6 @@ impl Screen {
     }
 
     /// The app's keyboard shortcuts (`nsh/keymap`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
         self.keymap.as_deref()
     }
@@ -4037,10 +4036,7 @@ mod tests {
     #[test]
     fn a_closed_view_is_no_longer_mounted() {
         let mut screen = Screen::default();
-        screen.apply(&batch(vec![
-            create(2, ViewKind::View),
-            insert(1, 2),
-        ]));
+        screen.apply(&batch(vec![create(2, ViewKind::View), insert(1, 2)]));
         assert!(screen.mounted(2).is_some());
         screen.apply(&batch(vec![MountItem::Remove { id: 2 }]));
         assert!(screen.mounted(2).is_none());
