@@ -27,12 +27,13 @@ use windows::{
         },
         UI::{
             Shell::{
-                Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
-                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
-                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
-                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
-                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
+                Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO,
+                FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_RECYCLEONDELETE,
+                FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+                FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog,
+                IFileOpenDialog, IFileOperation, IFileSaveDialog, ILCreateFromPathW, ILFree,
+                IShellItem, SHCreateItemFromParsingName, SHOpenFolderAndSelectItems,
+                SIGDN_FILESYSPATH, ShellExecuteW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -354,6 +355,7 @@ fn trash(path: &Path) -> windows::core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     /// Both real shell dialogs keep the recent-items flag after `SetOptions`
     /// (read back with `GetOptions`), for files, folders and several files.

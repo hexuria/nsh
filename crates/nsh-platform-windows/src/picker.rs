@@ -17,8 +17,9 @@ use windows::{
             CoTaskMemFree, CoUninitialize,
         },
         UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-            FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT,
+            FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
+            SIGDN_FILESYSPATH,
         },
     },
     core::{HSTRING, PCWSTR},
@@ -49,6 +50,17 @@ pub(crate) fn pick_images(surface: &Rc<Surface>, id: u32, request: PickRequest) 
     }
 }
 
+/// The image picker dialog's options over the dialog's own `base`: as the
+/// path dialogs, no picked file goes into the shell's recent items.
+fn pick_options(base: FILEOPENDIALOGOPTIONS, request: &PickRequest) -> FILEOPENDIALOGOPTIONS {
+    let mut options =
+        base | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | crate::file_requests::NOT_RECENT;
+    if request.multiple() {
+        options |= FOS_ALLOWMULTISELECT;
+    }
+    options
+}
+
 /// The paths picked in the dialog; none when it was cancelled.
 fn open(owner: HWND, request: &PickRequest) -> windows::core::Result<Vec<PathBuf>> {
     // SAFETY: COM initialized for this thread, which owns the dialog until
@@ -58,11 +70,7 @@ fn open(owner: HWND, request: &PickRequest) -> windows::core::Result<Vec<PathBuf
         let result = (|| {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let mut options = dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM;
-            if request.multiple() {
-                options |= FOS_ALLOWMULTISELECT;
-            }
-            dialog.SetOptions(options)?;
+            dialog.SetOptions(pick_options(dialog.GetOptions()?, request))?;
             // No label of NSH's own: the filter shows its patterns.
             let pattern = nsh_core::picker::dialog_extensions(request)
                 .iter()
@@ -119,7 +127,10 @@ mod tests {
                         read.contains(FOS_DONTADDTORECENT),
                         "picker {request:?}: {read:?}"
                     );
-                    assert!(read.contains(FOS_FORCEFILESYSTEM), "picker {request:?}: {read:?}");
+                    assert!(
+                        read.contains(FOS_FORCEFILESYSTEM),
+                        "picker {request:?}: {read:?}"
+                    );
                 }
             }
         })
