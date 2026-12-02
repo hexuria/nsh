@@ -32,7 +32,7 @@ const cases: Record<string, () => JSX.Element> = {
 };
 const shown = signal("");
 
-mount(() => <Window id="main">{() => (
+mount(() => (
   <>
     {() => {
       const Case = cases[shown()];
@@ -44,4 +44,4 @@ mount(() => <Window id="main">{() => (
       ))}
     </View>
   </>
-)}</Window>);
+));

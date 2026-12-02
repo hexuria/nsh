@@ -3,7 +3,6 @@
 // `id:case-<case>` (a one-point view over the corner, out of the layout);
 // the steps after it are that case's.
 import { type JSX, View, mount, signal } from "nsh";
-import { Window } from "nsh/desktop";
 import BaseStatusBar from "./base-status-bar";
 import BaseAccordion from "./base-accordion";
 import BaseAlertDialog from "./base-alert-dialog";
@@ -155,7 +154,7 @@ const cases: Record<string, () => JSX.Element> = {
 };
 const shown = signal("");
 
-mount(() => <Window id="main">{() => (
+mount(() => (
   <>
     {() => {
       const Case = cases[shown()];
@@ -167,4 +166,4 @@ mount(() => <Window id="main">{() => (
       ))}
     </View>
   </>
-)}</Window>);
+));
