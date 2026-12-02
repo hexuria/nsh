@@ -1,5 +1,4 @@
 import { mount, signal, Text, View } from "nsh";
-import { Window } from "nsh/desktop";
 
 function Button(props: { label: string; color: string; onPress: () => void }) {
   return (
@@ -59,4 +58,4 @@ function App() {
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+mount(App);

@@ -8,7 +8,7 @@
 import { effect, mount, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { colorScheme, platform } from "nsh";
-import { Window, currentWindow, Menu, type MenuItem, titleBar } from "nsh/desktop";
+import { currentWindow, Menu, type MenuItem, titleBar } from "nsh/desktop";
 
 const mac = platform.os === "macos";
 
@@ -187,4 +187,4 @@ function App() {
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+mount(App);
