@@ -395,9 +395,10 @@ fn node_of_key(cx: *mut JsContext, key: &str) -> Option<NodeId> {
         .find(|w| w.key == key)
         .map(|w| w.id);
     // Off the desktops no window opens: the main window is the app's
-    // surface then, as released apps expect — `Window.get("main")` is the
-    // `WindowRef` `currentWindow()` and `windows()` give.
-    hit.or_else(|| (key == "main").then_some(ROOT_ID))
+    // surface there, as released apps expect — `Window.get("main")` is
+    // the `WindowRef` `currentWindow()` and `windows()` give. On the
+    // desktops a window may bear the key itself.
+    hit.or_else(|| (key == "main" && !windows_supported(cx)).then_some(ROOT_ID))
 }
 
 /// The handle of the window at node `id` (owned), if it is open.
