@@ -95,3 +95,34 @@ fn open(owner: HWND, request: &PickRequest) -> windows::core::Result<Vec<PathBuf
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Shell::FOS_DONTADDTORECENT;
+
+    /// The image picker's real dialog keeps the recent-items flag after
+    /// `SetOptions` (read back with `GetOptions`), for one image and for
+    /// several, which alone carry the multiselect flag.
+    #[test]
+    fn the_image_picker_adds_no_file_to_recent_items() {
+        crate::file_requests::with_com(|| {
+            // SAFETY: COM calls on a dialog this thread creates and drops; it is never shown.
+            unsafe {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).unwrap();
+                let base = dialog.GetOptions().unwrap();
+                for request in [PickRequest::new(false, 1), PickRequest::new(true, 0)] {
+                    dialog.SetOptions(pick_options(base, &request)).unwrap();
+                    let read = dialog.GetOptions().unwrap();
+                    assert!(
+                        read.contains(FOS_DONTADDTORECENT),
+                        "picker {request:?}: {read:?}"
+                    );
+                    assert!(read.contains(FOS_FORCEFILESYSTEM), "picker {request:?}: {read:?}");
+                }
+            }
+        })
+        .unwrap();
+    }
+}
