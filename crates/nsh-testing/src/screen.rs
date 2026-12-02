@@ -1881,14 +1881,16 @@ impl Screen {
 
     /// View `id` as it is mounted; `None` once it is detached (a `Remove`
     /// takes it out of the hierarchy, a `Delete` drops it) or for a view
-    /// never mounted. The root is mounted with no props.
+    /// never mounted. The root reads as the mount items aimed at it built
+    /// it, with no props before the first one.
     pub fn mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
         static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
-        if id == ROOT {
-            return Some(MountedView(&ROOT_VIEW));
-        }
         match self.nodes.get(&id) {
-            Some(view) if view.parent.is_some() => Some(MountedView(view)),
+            // The core never creates the root, but mount items aimed at it
+            // (a frame, a style) build its real state here; the static
+            // default is only what it reads as before the first one.
+            Some(view) if id == ROOT || view.parent.is_some() => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
             _ => None,
         }
     }
@@ -4031,6 +4033,11 @@ mod tests {
         assert_eq!(screen.children(1), &[2]);
         assert_eq!(screen.children(2), &[4]);
         assert!(screen.mounted(99).is_none());
+        // Mount items aimed at the root build its real state: a frame the
+        // core sets on it reads back instead of the static default.
+        screen.apply(&batch(vec![frame(1, 0.0, 0.0, 500.0, 400.0)]));
+        let root = screen.mounted(1).expect("root");
+        assert_eq!(root.frame().size.width.0, 500.0);
     }
 
     #[test]
