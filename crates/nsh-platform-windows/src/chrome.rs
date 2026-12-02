@@ -176,18 +176,10 @@ pub(crate) struct Chrome {
     app_menu: RefCell<Option<Arc<[MenuItem]>>>,
     /// The application menu shown: the app's, completed with the standard
     /// menus ([`nsh_core::desktop::menu_bar`]), titled in the current labels.
-    menu: RefCell<Option<Arc<[MenuItem]>>>,
+    pub(crate) menu: RefCell<Option<Arc<[MenuItem]>>>,
     /// The menu bars shown: one per window that shows the application menu
     /// ([`shows_bar`]).
     bars: RefCell<Vec<Bar>>,
-    /// The application menu.
-    pub(crate) menu: RefCell<Option<Arc<[MenuItem]>>>,
-    /// The menu bar shown (`HMENU`, 0 for none).
-    bar: Cell<isize>,
-    /// What the menu bar's items do, by command id - 1.
-    entries: RefCell<Vec<Entry>>,
-    /// The icons of the menu bar.
-    bar_icons: RefCell<MenuIcons>,
     /// The context menu to show once the batch is applied.
     popup: RefCell<Option<Popup>>,
     /// The last context-menu request, consumed by the app's next popup.
@@ -461,7 +453,7 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
             // SAFETY: reads this thread's active window.
             let active = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
             let hwnd = if active.0.is_null() { surface.hwnd() } else { active };
-            choose(surface, hwnd, 0, Some(*role), None);
+            choose_in_window(surface, hwnd, 0, Some(*role), None);
         }
         // Quits as above, then the runner starts the app again; an
         // embedding app's window is its own.
@@ -2057,7 +2049,7 @@ fn item_text(action: &MenuAction, labels: &MenuLabels) -> Vec<u16> {
 /// showing them again are macOS's. Their items are left out, with a warning
 /// so the app knows why. `About` stays (the app hears it, and shows its own
 /// panel) and `Hide` minimizes the window.
-fn unsupported(role: Option<MenuRole>) -> bool {
+pub(crate) fn unsupported(role: Option<MenuRole>) -> bool {
     let skip = matches!(role, Some(MenuRole::HideOthers | MenuRole::ShowAll));
     // Once per role: menus are rebuilt and searched for shortcuts often.
     static WARNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -2070,12 +2062,6 @@ fn unsupported(role: Option<MenuRole>) -> bool {
         log::warn!("nsh: menu role {role:?} has no Windows equivalent; the item is left out");
     }
     skip
-/// The roles Windows has no use for.
-pub(crate) fn unsupported(role: Option<MenuRole>) -> bool {
-    matches!(
-        role,
-        Some(MenuRole::About | MenuRole::Hide | MenuRole::HideOthers | MenuRole::ShowAll)
-    )
 }
 
 /// How long a context menu waits for its icons before it opens without the
@@ -2461,14 +2447,14 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
         .find(|b| b.hwnd == hwnd)
         .and_then(|b| b.entries.get((command as usize).wrapping_sub(1)).copied());
     if let Some(entry) = entry {
-        choose(surface, hwnd, entry.id, entry.role, None);
+        choose_in_window(surface, hwnd, entry.id, entry.role, None);
     }
 }
 
 /// An item was chosen in window `hwnd` (its menu bar, a context menu it
 /// showed, a shortcut pressed in it): the platform carries out its role on
 /// that window, the app hears about the rest.
-fn choose(
+fn choose_in_window(
     surface: &Rc<Surface>,
     hwnd: HWND,
     id: u32,
@@ -2476,15 +2462,6 @@ fn choose(
     area: Option<&NshView>,
 ) {
     let host = surface.hwnd();
-/// An item was chosen: the platform carries out its role, the app hears
-/// about the rest.
-pub(crate) fn choose(
-    surface: &Rc<Surface>,
-    id: u32,
-    role: Option<MenuRole>,
-    area: Option<&NshView>,
-) {
-    let hwnd = surface.hwnd();
     match role {
         // An embedding app's window is its own to close or keep.
         Some(MenuRole::Quit) if top_level(host) => {
@@ -2543,6 +2520,17 @@ pub(crate) fn choose(
             EventPayload::Map(vec![("id", PayloadValue::Number(id as f64))]),
         );
     }
+}
+
+/// An item on the main window's application menu was chosen without a menu area.
+#[cfg(feature = "dev")]
+pub(crate) fn choose(
+    surface: &Rc<Surface>,
+    id: u32,
+    role: Option<MenuRole>,
+    area: Option<&NshView>,
+) {
+    choose_in_window(surface, surface.hwnd(), id, role, area);
 }
 
 /// Closes window `hwnd` as the window menu's Close does: the app hears a
@@ -2630,13 +2618,13 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
     {
         surface.chrome.tracked_popup.borrow_mut().take();
         if let Some((id, role)) = surface.chrome.test_choice.take() {
-            choose(surface, hwnd, id, role, area.as_ref());
+            choose_in_window(surface, hwnd, id, role, area.as_ref());
         }
     }
     if let Some(entry) = entries.get(chosen.wrapping_sub(1)).copied() {
         match actions.get((entry.id as usize).wrapping_sub(1)) {
             Some(action) => action(surface),
-            None => choose(surface, hwnd, entry.id, entry.role, area.as_ref()),
+            None => choose_in_window(surface, hwnd, entry.id, entry.role, area.as_ref()),
         }
     }
     // The app's `Menu.popup` promise settles.
@@ -2718,7 +2706,7 @@ pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     match found {
         Some((id, role)) => {
             let hwnd = crate::app_window::hwnd_showing(surface, &surface.input_root());
-            choose(surface, hwnd, id, role, None);
+            choose_in_window(surface, hwnd, id, role, None);
             true
         }
         None => false,
@@ -3089,7 +3077,7 @@ mod tests {
         let (_, text) = selectable_text(&surface);
         assert!(crate::input::show_context_menu(&surface, &text));
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3101,7 +3089,7 @@ mod tests {
 
         // The request was consumed even if the popup was cancelled.
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3150,7 +3138,7 @@ mod tests {
                 },
             );
             let popup = surface.chrome.app_popup(Arc::from([]), None);
-            choose(
+            choose_in_window(
                 &surface,
                 surface.hwnd(),
                 0,
@@ -3175,7 +3163,7 @@ mod tests {
         button.insert_before(&surface.root, None);
         assert!(crate::access::activate(&surface, &button));
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3193,7 +3181,7 @@ mod tests {
         bar_of(&surface, Entry { id: 7, role: None });
         menu_command(&surface, surface.hwnd(), 1);
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3210,7 +3198,7 @@ mod tests {
         assert!(crate::input::show_context_menu(&first, &text));
         let second = Surface::new(Environment::default());
         let popup = second.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &second,
             second.hwnd(),
             0,
