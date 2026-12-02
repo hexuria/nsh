@@ -117,6 +117,10 @@ jobs:
         if: steps.run.outputs.check == 'true'
         with:
           repository: longbridge/nsh-compat
+          # The record as the line's release froze it: nsh-compat's main
+          # tracks upstream's main past v0.8.0 (its #76 typeahead keys use
+          # a keymap API upstream added after the tag).
+          ref: d85057ee8dbe007a3f27095b78e47e1581e3b308
           path: nsh-compat
 
       # QuickJS is C (bindgen needs libclang).
