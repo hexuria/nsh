@@ -22,6 +22,8 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/android.yml"
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
