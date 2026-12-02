@@ -1661,7 +1661,7 @@ fn hidden_field_in(view: &NshView, x: f32, y: f32, through: bool) -> Option<NshV
                 match c.transform() {
                     None => (x - ox, y - oy),
                     Some(t) => {
-                        let local = Mat4::mul(&t, &Mat4::new().translate(ox, oy));
+                        let local = crate::geom::Mat4::mul(&t, &crate::geom::Mat4::new().translate(ox, oy));
                         local.unproject(x, y)?
                     }
                 }

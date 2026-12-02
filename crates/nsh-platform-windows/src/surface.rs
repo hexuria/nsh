@@ -1396,7 +1396,7 @@ impl Surface {
                     f();
                 }
             }
-            Message::Resized(size) => {
+            Message::Resized(_, size) => {
                 self.resize_late.set(false);
                 // A late report of an earlier, equal size (A, B, A) clears this
                 // too early; telling them apart needs a resize generation.
@@ -1806,9 +1806,9 @@ mod tests {
         surface.layout_pending.set(Some((320.0, 240.0)));
         assert!(view.layout_pending());
         assert!(!surface.animating(), "layout must not change test settling");
-        surface.handle(Message::Resized(Size::new(Points(640.0), Points(480.0))));
+        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(640.0), Points(480.0))));
         assert!(view.layout_pending());
-        surface.handle(Message::Resized(Size::new(Points(320.0), Points(240.0))));
+        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(320.0), Points(240.0))));
         assert!(!view.layout_pending());
         surface.layout_pending.set(Some((640.0, 480.0)));
         surface.stop();
