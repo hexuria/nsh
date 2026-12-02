@@ -16,11 +16,11 @@ the surface's own window, as before.
 The choice is free-standing (`owner_of`) so its truth table is pinned by
 the crate's tests; `surface_of` gains its first non-test caller.
 
-**How tested:** the truth-table unit test of the choice, in the crate's
-own test module. NOT verified on Windows on this branch: the crate builds
-only on Windows and no Windows machine has compiled or run this branch
-yet — a Windows machine has been asked to build and test it and will
-report; until then compile and runtime verification are pending.
+**How tested:** on Windows the branch compiles and is clippy clean; 469
+tests + 2 doctests pass, including the truth-table unit test of the
+choice in the crate's own test module. Runtime: upstream's gallery has
+no file/save dialog trigger, only pickImages — its dialog opened in
+front. Not verified on any other platform.
 
 ## Public API
 

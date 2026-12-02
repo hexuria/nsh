@@ -11,13 +11,13 @@ system shows it where the app never asked it to. The dialogs now set
 Independent of the dialog-owner change: this branch is upstream main plus
 this change only.
 
-**How tested:** a unit test creates each real shell dialog (open files,
-open folder, save), sets its options and reads them back with `GetOptions`:
-the flag survives `SetOptions` for every dialog kind. NOT verified on
-Windows on this branch: the crate compiles Windows-only and no Windows
-machine has built or run it yet — compile and runtime verification are
-pending (a Windows machine has been asked and will report). The recent-items
-list itself is shell state and likewise unverified here.
+**How tested:** on Windows the branch compiles and 471 tests pass,
+including a unit test that creates each real shell dialog (open files,
+open folder, save), sets its options and reads them back with
+`GetOptions`: the flag survives `SetOptions` for every dialog kind.
+Runtime on Windows: a picked image did NOT appear in Windows Recent
+afterwards — before the change it did. Not verified on any other
+platform.
 
 ## Public API
 

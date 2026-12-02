@@ -11,8 +11,8 @@ way onto its thread, its window, hit testing, focus and menu, whether the
 engine has laid it out at its window's size, and forwards frames and engine
 resets into the attachment's model.
 
-**How tested:** compiles with and without the feature; native verification on a
-Windows runner.
+**How tested:** on Windows the branch compiles with and without `dev`;
+478 tests pass with `dev`.
 
 ## Public API
 
