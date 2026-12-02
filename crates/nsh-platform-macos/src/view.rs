@@ -3265,8 +3265,7 @@ impl NshView {
         }
     }
 
-    /// The view's parent view, if it is attached to one.
-    pub(crate) fn parent_view(&self) -> Option<NshView> {
+    fn parent_view_inner(&self) -> Option<NshView> {
         self.ivars()
             .parent
             .borrow()
@@ -3285,8 +3284,7 @@ impl NshView {
         self.ivars().parent_id.get().is_some() || superview(self.ns()).is_some()
     }
 
-    /// Its child views, bottom to top: its leaves, when it has them.
-    pub(crate) fn child_views(&self) -> Vec<NshView> {
+    fn child_views_inner(&self) -> Vec<NshView> {
         if let Some(all) = self.mixed_children() {
             return all;
         }
@@ -4263,5 +4261,30 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.max((100.0, 100.0)), (100.0, 200.0));
+    }
+}
+
+#[cfg(feature = "dev")]
+impl NshView {
+    /// The view's parent view, if it is attached to one: the logical
+    /// hierarchy as the surface mounted it, not AppKit's subview order.
+    pub fn parent_view(&self) -> Option<NshView> {
+        self.parent_view_inner()
+    }
+
+    /// Its child views, bottom to top: its leaves, when it has them.
+    pub fn child_views(&self) -> Vec<NshView> {
+        self.child_views_inner()
+    }
+}
+
+#[cfg(not(feature = "dev"))]
+impl NshView {
+    pub(crate) fn parent_view(&self) -> Option<NshView> {
+        self.parent_view_inner()
+    }
+
+    pub(crate) fn child_views(&self) -> Vec<NshView> {
+        self.child_views_inner()
     }
 }
