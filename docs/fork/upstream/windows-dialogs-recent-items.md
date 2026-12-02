@@ -1,17 +1,23 @@
-# PR: up/windows-dialogs-recent-items (stacks on up/windows-file-dialog-owner)
+# PR: up/windows-dialogs-recent-items (from upstream main)
 
-**Title:** windows: Keep the file and image dialogs out of Recent Items
+**Title:** windows: The file dialogs keep their files out of recent items
 
 **Body:**
 
-Every file an app's user picks through the open/save dialogs lands in Windows'
-Recent Items and jump lists — the app's private documents advertised by the
-shell. `FOS_DONTADDTORECENT` exists for exactly this; the dialogs now pass it,
-open, save and image-picker alike.
+A picked or saved file's name went to the shell's recent items (Quick
+Access, the app's Jump List): a name can say whose file it is, and the
+system shows it where the app never asked it to. The dialogs now set
+`FOS_DONTADDTORECENT`; the shell keeps the file out of its recent lists.
+Independent of the dialog-owner change: this branch is upstream main plus
+this change only.
 
-**How tested:** COM read-back test `no_dialog_adds_its_file_to_recent_items`
-and `the_image_picker_adds_no_file_to_recent_items` assert the option flag is
-on the dialogs' options (Windows-only, run in the Windows CI leg).
+**How tested:** a unit test creates each real shell dialog (open files,
+open folder, save), sets its options and reads them back with `GetOptions`:
+the flag survives `SetOptions` for every dialog kind. NOT verified on
+Windows on this branch: the crate compiles Windows-only and no Windows
+machine has built or run it yet — compile and runtime verification are
+pending (a Windows machine has been asked and will report). The recent-items
+list itself is shell state and likewise unverified here.
 
 ## Public API
 
