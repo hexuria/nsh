@@ -1893,6 +1893,21 @@ impl Screen {
         }
     }
 
+    /// The view `id` as a mounted-view snapshot reads it: even before an
+    /// insertion, but not after a native close.
+    #[cfg(feature = "agent")]
+    pub(crate) fn snapshot_mounted(&self, id: NodeId) -> Option<MountedView<'_>> {
+        static ROOT_VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
+        if self.closed.contains(&id) {
+            return None;
+        }
+        match self.nodes.get(&id) {
+            Some(view) => Some(MountedView(view)),
+            None if id == ROOT => Some(MountedView(&ROOT_VIEW)),
+            None => None,
+        }
+    }
+
     /// The views mounted in view `id`, in order.
     pub fn children(&self, id: NodeId) -> &[NodeId] {
         self.children.get(&id).map_or(&[], Vec::as_slice)
@@ -3364,6 +3379,29 @@ impl Screen {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
         self.keymap.as_deref()
+    }
+
+    /// Copies the mounted views, hierarchy, shortcuts and application menu
+    /// into owned data. Views are ordered by id; child and stack order is retained.
+    #[cfg(feature = "agent")]
+    pub fn snapshot(&self) -> crate::snapshot::ScreenSnapshot {
+        use crate::snapshot::{KeyBindingSnapshot, MenuItemSnapshot, ScreenSnapshot, ViewSnapshot};
+        let mut ids: Vec<_> = self.nodes.keys().copied().chain([ROOT]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ScreenSnapshot {
+            root: ROOT,
+            views: ids
+                .into_iter()
+                .filter_map(|id| ViewSnapshot::read(self, id))
+                .collect(),
+            keymap: self
+                .keymap()
+                .map(|k| k.bindings().iter().map(KeyBindingSnapshot::from).collect()),
+            app_menu: self
+                .app_menu()
+                .map(|m| m.iter().map(MenuItemSnapshot::from).collect()),
+        }
     }
 
     /// Whether a JS responder keeps native drags from starting.
