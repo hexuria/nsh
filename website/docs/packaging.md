@@ -266,6 +266,141 @@ Packaged apps make requests over HTTPS. For servers without TLS, such as one on 
 
 Development builds (`nsh run --target android`) always allow plain HTTP: they load the app from the dev server over it.
 
+### Permissions
+
+The manifest declares the permissions NSH's own features need: `INTERNET`, `ACCESS_NETWORK_STATE` for
+[`network()`](./device-and-environment.md#the-network), `POST_NOTIFICATIONS` for
+[notifications](./sandbox-and-capabilities.md#notifications), `RECORD_AUDIO` and `CAMERA` for a web view's `media`. `android.permissions` adds
+others, for code of the app or an extension that calls Android itself: a bare name is one of Android's
+(`android.permission.<NAME>`), a dotted one is written as it is.
+
+```json
+{
+  "android": { "permissions": ["ACCESS_WIFI_STATE", "com.example.permission.READ_ORDERS"] }
+}
+```
+
+A normal permission such as `ACCESS_WIFI_STATE` is granted when the app is installed. A runtime permission
+(`ACCESS_FINE_LOCATION`, say) is only declared: the app's own code still asks the user for it. The TSX development
+host (`nsh run --target android` of a TSX app) declares none of these; a Rust app's `nsh run` builds its package and
+declares them.
+
+### Java code
+
+Rust reaches most Android APIs through JNI, but some take a class the app defines (a listener, a callback, a
+`PrintDocumentAdapter`), and some SDKs come as Java libraries. `android.libraries` in the app's `nsh.json` lists jar,
+Android library (`.aar`) and dex files, relative to `nsh.json`. An nshm lists its own in its `Cargo.toml`
+([What the packaged app needs](./nshm.md#what-the-packaged-app-needs)), so the apps that use it list nothing:
+
+```json
+{
+  "android": { "libraries": ["android/libs/vendor-sdk.jar", "java/out/glue.jar"] }
+}
+```
+
+The package turns the jars into dex with the SDK's `d8` and carries their classes after NSH's runtime, where the
+app's class loader finds them. The files a jar carries besides its classes (`META-INF/services/...` for
+`ServiceLoader`, for one) go to the root of the package; those under `assets/` are the package's assets, as Android's
+Gradle plugin makes them. A dex file goes in as it is, without `d8`, so a class it defines again besides a jar is not found
+when packaging. A file listed twice, or by two
+crates, goes in once; a class that two different files define stops the build, naming both files. An app that lists
+no libraries is packaged as before, without `d8`.
+
+The libraries are local files: NSH does not download them or resolve Maven dependencies, so list the libraries an SDK
+depends on as well. The third-party tool [nsh-maven](https://github.com/SuperNSH/maven) resolves a library from Maven
+repositories with what it depends on (`nsh-maven add com.google.firebase:firebase-messaging:26.0.1`), downloads the
+files into the app and lists them here; with `--crate` it lists them in an nshm crate's `Cargo.toml`.
+
+An Android library (`.aar`) brings more than its classes, which go the jars' way: its native libraries
+(`jni/<abi>/*.so`) go in for the ABIs the package has, stored uncompressed like NSH's own; its assets join the app's
+own; its resources (`res/`) join the package's, and its code reads them through its `R` class as it was built to; and
+its manifest's permissions, features, `<queries>` and components join the app's manifest, its relative class
+names (`.PushService`) completed with its package and `${applicationId}` filled in with the app's. Components that
+several libraries declare under one name (a startup provider each adds an initializer to) become one. Other
+placeholders in its manifest, or in a crate's `android.application`, take their values from
+`android.manifestPlaceholders`, which only the app's `nsh.json` sets: they are the app's, such as a service's key. The shared development host that
+`nsh test --target android` installs reads no app's `nsh.json`, so it leaves them empty, with a warning.
+
+```json
+{
+  "android": {
+    "libraries": ["android/libs/push-sdk-5.2.0.aar"],
+    "manifestPlaceholders": { "PUSH_APP_KEY": "…" }
+  }
+}
+```
+
+Each library goes in once, as its manifest's package names it: the same file from two crates goes in once, two
+versions of one library stop the build naming both, and the version the app lists in its own `nsh.json` is the one the
+package takes. The package also stops, naming the library, when it needs what an NSH app does not have: a minimum API
+level above 26, a newer platform than `android.targetSdk`, an `Application` class of its own, a manifest merge rule
+(`tools:node="remove"`, `tools:replace`), native libraries that leave out an ABI the package has, or resources
+without the `R.txt` Android's build writes next to them.
+
+Resources share one namespace, as in any Android app. When several define a resource of one name for one configuration
+(density, night mode, language...), the package's own win (`android/res/`), then the libraries the app's `nsh.json`
+lists, an earlier one over a later one, then its crates' libraries, the crate whose name sorts first over the others.
+A style is taken whole from the one that wins, not item by item. What NSH makes for the package (its icon, launch
+screen and notification sounds) is the package's in every configuration: a library's resources of those names are left
+out, with a warning. A library's `R.txt` also lists the resources of the libraries it was built with; those no library
+listed defines are left out of its `R` class, with one note. A library's code that reads such a resource stops the
+build, naming the library, the class and the resource: list the library that has it.
+
+Compile your own Java sources against the platform's `android.jar` into a jar:
+
+```sh
+javac --release 11 -classpath "$ANDROID_HOME/platforms/android-35/android.jar" -d java/classes java/src/*.java
+jar cf java/out/glue.jar -C java/classes .
+```
+
+A thread Rust started finds only the system's classes through JNI's `FindClass`; load the app's classes from the
+activity's class loader (`Context.getClassLoader()`) there.
+
+An NSH app has no `Application` class of its own, so an SDK that must be initialized from one, or must be its
+subclass, cannot be used. An SDK that starts with the app is initialized by a content provider, which its AAR declares
+itself, or which an nshm declares in its `android.application`:
+
+```toml
+[package.metadata.nsh.features.push.android]
+libraries = ["android/libs/push-sdk.jar", "android/libs/push-glue.jar"]
+application = ['<provider android:name="com.example.push.Init" android:authorities="${applicationId}.push-init" android:exported="false"/>']
+```
+
+`nsh run --target android` carries the libraries too: a TSX app's in its development host, a Rust app's in the package
+it builds. The development host has the same package name for every app, so an SDK that checks the app's package name
+(a push service's SDK, a maps SDK) works only in the app's own package: try it with `nsh package --target android --run`.
+
+### Components and queries
+
+A class the system starts (a `<service>`, a `<receiver>`, a `<provider>`) works only once the manifest declares it, and
+an SDK may need `<meta-data>`, or `<queries>` entries to see other apps. `android.application` adds elements of the
+manifest's `<application>`: `<service>`, `<receiver>`, `<provider>`, `<activity>` and `<meta-data>`. `android.queries`
+adds `<intent>`, `<package>` and `<provider>` elements of its `<queries>`. Each entry is one element, written out whole;
+`${applicationId}` in it becomes the app's package, another `${name}` the value `android.manifestPlaceholders` gives it.
+An entry that is not one such element, carries `tools:` attributes (those are for libraries' manifests) or takes a name
+NSH declares itself (its `com.longbridge.nsh.*` classes and meta-data, the `${applicationId}.files` authority of its
+file provider) is left out with a warning:
+
+```json
+{
+  "android": {
+    "libraries": ["java/out/classes.dex"],
+    "application": [
+      "<receiver android:name=\"com.example.orders.SyncReceiver\" android:exported=\"false\"/>",
+      "<provider android:name=\"com.example.orders.Files\" android:authorities=\"${applicationId}.orders\" android:exported=\"false\"/>"
+    ],
+    "queries": ["<package android:name=\"com.example.wallet\"/>"]
+  }
+}
+```
+
+The crates the app links add theirs the same way ([What the packaged app needs](./nshm.md#what-the-packaged-app-needs)),
+after the app's. When the app has Android libraries (`.aar`), these entries are merged with what the libraries declare:
+one of the same name as a library's (`<meta-data>` for a provider a library declares) joins it. `<application>`'s own
+attributes stay NSH's. The development host (`nsh run` of a TSX app, and
+`nsh test --target android`) declares the crates' entries but not the app's own; a Rust app's `nsh run` builds its
+package and declares them.
+
 ### Backup
 
 Android backs an app's data up to the user's Google account and copies it to their next device
