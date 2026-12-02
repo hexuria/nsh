@@ -27,12 +27,13 @@ use windows::{
         },
         UI::{
             Shell::{
-                Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
-                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
-                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
-                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
-                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
+                Common::COMDLG_FILTERSPEC, FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO,
+                FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_RECYCLEONDELETE,
+                FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+                FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog,
+                IFileOpenDialog, IFileOperation, IFileSaveDialog, ILCreateFromPathW, ILFree,
+                IShellItem, SHCreateItemFromParsingName, SHOpenFolderAndSelectItems,
+                SIGDN_FILESYSPATH, ShellExecuteW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -373,6 +374,9 @@ fn trash(path: &Path) -> windows::core::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HWND;
+
     /// The dialog-owner truth table: a front window that is the app's own
     /// owns the dialog; anything else (no foreground window, a window of
     /// another app, an invalid handle) leaves it to the surface's window.
@@ -381,17 +385,11 @@ mod tests {
     /// hidden, and must not miss the window the person is in.
     #[test]
     fn the_front_window_owns_the_dialog_only_when_it_is_the_apps_own() {
-        use windows::Win32::Foundation::HWND;
         let front = HWND(0x1000 as *mut _);
         let surface = HWND(0x2000 as *mut _);
-        assert_eq!(super::owner_of(front, true, surface), front);
-        assert_eq!(super::owner_of(front, false, surface), surface);
+        assert_eq!(owner_of(front, true, surface), front);
+        assert_eq!(owner_of(front, false, surface), surface);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     /// Both real shell dialogs keep the recent-items flag after `SetOptions`
     /// (read back with `GetOptions`), for files, folders and several files.
