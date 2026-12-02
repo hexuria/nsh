@@ -70,6 +70,93 @@ thread_local! {
 
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// A development surface's identity and UI thread, safe to keep on another thread.
+#[cfg(feature = "dev")]
+#[derive(Clone)]
+pub struct DevSurface {
+    key: u64,
+    ui: crate::window::UiThread,
+}
+
+/// A development surface borrowed on its UI thread.
+#[cfg(feature = "dev")]
+pub struct DevSurfaceRef<'a> {
+    surface: &'a Rc<Surface>,
+}
+
+#[cfg(feature = "dev")]
+impl DevSurface {
+    /// The same native input driver used by platform tests.
+    pub fn native(&self) -> Box<dyn nsh_testing::agent::Native> {
+        Box::new(crate::agent::WindowsNative::new(self.key, self.ui))
+    }
+
+    /// Runs `f` on the UI thread, with `None` if the surface no longer exists.
+    pub fn invoke(&self, f: impl FnOnce(Option<DevSurfaceRef<'_>>) + Send + 'static) {
+        let key = self.key;
+        self.ui.invoke(move || {
+            let surface = Surface::by_key(key);
+            f(surface.as_ref().map(|surface| DevSurfaceRef { surface }));
+        });
+    }
+}
+
+#[cfg(feature = "dev")]
+impl DevSurfaceRef<'_> {
+    /// Whether the engine has yet to lay out at the window's size.
+    pub fn layout_pending(&self) -> bool {
+        self.surface.layout_pending.get().is_some()
+    }
+
+    /// The surface's native window.
+    pub fn hwnd(&self) -> HWND {
+        self.surface.hwnd()
+    }
+
+    /// The native target at root coordinates, including hosted items.
+    pub fn pick_node(&self, x: f32, y: f32) -> Option<NodeId> {
+        crate::input::pick_node(&self.surface.input_root(), x, y)
+    }
+
+    /// Passes a mounted node to the text input focus handler.
+    pub fn focus_text_input(&self, id: NodeId) {
+        let view = self.surface.mounter.borrow().views.get(id);
+        if let Some(view) = view {
+            crate::text_input::focus(&view);
+        }
+    }
+
+    /// The focused text input's node, if any.
+    pub fn focused_text_input(&self) -> Option<NodeId> {
+        crate::text_input::focused(self.surface).map(|view| view.id())
+    }
+
+    /// Whether a web view child holds Win32 focus.
+    pub fn child_focused(&self) -> bool {
+        crate::synth::focused_child(self.surface).is_some()
+    }
+
+    /// The surface's size in physical pixels.
+    pub fn pixel_size(&self) -> (u32, u32) {
+        self.surface.pixel_size()
+    }
+
+    /// The mounted application menu, if any.
+    pub fn app_menu(&self) -> Option<std::sync::Arc<[nsh_core::desktop::MenuItem]>> {
+        self.surface.chrome.menu.borrow().clone()
+    }
+
+    /// Chooses an application menu action without a menu area.
+    pub fn choose_menu_action(&self, id: u32, role: Option<nsh_core::desktop::MenuRole>) {
+        crate::chrome::choose(self.surface, id, role, None);
+    }
+
+    /// Whether Windows supports this menu role.
+    pub fn supports_menu_role(&self, role: Option<nsh_core::desktop::MenuRole>) -> bool {
+        !crate::chrome::unsupported(role)
+    }
+}
+
 /// Forwards batches from the engine thread to the main thread.
 pub(crate) struct Sink {
     /// The window to wake (an `HWND` as an integer: window handles may be
@@ -250,6 +337,10 @@ pub(crate) struct Surface {
     /// attached session's steps ([`Surface::testing`]).
     #[cfg(feature = "dev")]
     testing: Cell<bool>,
+    /// A size the engine has yet to lay the app out at.
+    layout_pending: Cell<Option<(f32, f32)>>,
+    #[cfg(feature = "dev")]
+    attachment: RefCell<Option<nsh_testing::agent::SurfaceAttachment>>,
     /// The time of the current (last) frame (seconds since the surface was
     /// made).
     now: Cell<f64>,
@@ -314,6 +405,11 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
+    /// Drops the development host's attachment when its window closes.
+    #[cfg(feature = "dev")]
+    pub(crate) fn release_attachment(&self) {
+        self.attachment.borrow_mut().take();
+    }
     /// A surface with no app and no window yet.
     pub(crate) fn new(environment: Environment) -> Rc<Surface> {
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
@@ -362,8 +458,11 @@ impl Surface {
             keeper: Cell::new(None),
             #[cfg(feature = "dev")]
             test_model: RefCell::default(),
+            layout_pending: Cell::new(None),
             #[cfg(feature = "dev")]
             testing: Cell::new(false),
+            #[cfg(feature = "dev")]
+            attachment: RefCell::default(),
             now: Cell::new(0.0),
             epoch: std::time::Instant::now(),
             on_error: RefCell::new(None),
@@ -392,6 +491,16 @@ impl Surface {
             standalone: Cell::new(false),
         });
         SURFACES.with(|s| s.borrow_mut().insert(key, Rc::downgrade(&surface)));
+        #[cfg(feature = "dev")]
+        {
+            let dev_surface = DevSurface {
+                key,
+                ui: surface.ui_thread(),
+            };
+            *surface.attachment.borrow_mut() = nsh_testing::agent::surface_opened(
+                &nsh_testing::agent::OpenedSurface::new(&dev_surface),
+            );
+        }
         let weak = Rc::downgrade(&surface);
         root.set_invalidate(Rc::new(move |view, rect| {
             if let Some(surface) = weak.upgrade() {
@@ -590,6 +699,7 @@ impl Surface {
         crate::keymap::clear(self);
         self.js_frame.set(false);
         self.resize_late.set(false);
+        self.layout_pending.set(None);
         self.frame_clients.borrow_mut().clear();
         crate::app_window::close_all(self);
         self.invalidate();
@@ -736,6 +846,17 @@ impl Surface {
         }
         self.control(|c| c.resize(Size::new(Points(width), Points(height))));
         self.window_environment();
+        let mut env = self.environment.get();
+        env.window = Size::new(Points(width), Points(height));
+        env.pixel_ratio = scale;
+        self.environment.set(env);
+        if self.control.borrow().is_some() {
+            self.layout_pending.set(Some((width, height)));
+        }
+        self.control(|c| {
+            c.resize(Size::new(Points(width), Points(height)));
+            c.set_environment(env);
+        });
         crate::navigation::surface_resized(self, width, height);
         crate::system::surface_resized(self, width, height);
         for f in self.on_resized.borrow().iter() {
@@ -1140,6 +1261,15 @@ impl Surface {
                 if let Some(model) = &*self.test_model.borrow() {
                     model.error(message.to_string());
                 }
+                #[cfg(feature = "dev")]
+                if let Some(model) = self
+                    .attachment
+                    .borrow()
+                    .as_ref()
+                    .and_then(|a| a.model.as_ref())
+                {
+                    model.error(message.to_string());
+                }
                 if let Some(f) = &*self.on_error.borrow() {
                     f(&message);
                 }
@@ -1154,6 +1284,15 @@ impl Surface {
             // A module's main-thread function: this surface is current
             // while it runs (`crate::element_bounds`, `crate::presenting_window`).
             Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
+            Message::Resized(size) => {
+                self.resize_late.set(false);
+                // A late report of an earlier, equal size (A, B, A) clears this
+                // too early; telling them apart needs a resize generation.
+                if self.layout_pending.get() == Some((size.width.0, size.height.0)) {
+                    self.layout_pending.set(None);
+                }
+            }
+            Message::Run(task) => task.run(),
         }
         false
     }
@@ -1199,6 +1338,15 @@ impl Surface {
         self.mounter.borrow_mut().end_batch(self);
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.borrow() {
+            model.apply(batch);
+        }
+        #[cfg(feature = "dev")]
+        if let Some(model) = self
+            .attachment
+            .borrow()
+            .as_ref()
+            .and_then(|a| a.model.as_ref())
+        {
             model.apply(batch);
         }
         crate::access::batch_applied(self);
@@ -1482,6 +1630,8 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        #[cfg(feature = "dev")]
+        self.attachment.get_mut().take();
         let key = self.key;
         let _ = SURFACES.try_with(|s| s.borrow_mut().remove(&key));
     }
@@ -2044,6 +2194,26 @@ mod tests {
         );
         pump();
         assert_eq!(surface.root.state().style.cursor, Cursor::Pointer);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn layout_status_waits_for_the_matching_size_and_clears_on_stop() {
+        let surface = Surface::new(Environment::default());
+        let view = DevSurfaceRef { surface: &surface };
+        assert!(!view.layout_pending());
+        surface.resized((320, 240), 1.0);
+        assert!(!view.layout_pending(), "no running engine");
+        surface.layout_pending.set(Some((320.0, 240.0)));
+        assert!(view.layout_pending());
+        assert!(!surface.animating(), "layout must not change test settling");
+        surface.handle(Message::Resized(Size::new(Points(640.0), Points(480.0))));
+        assert!(view.layout_pending());
+        surface.handle(Message::Resized(Size::new(Points(320.0), Points(240.0))));
+        assert!(!view.layout_pending());
+        surface.layout_pending.set(Some((640.0, 480.0)));
+        surface.stop();
+        assert!(!view.layout_pending());
     }
 
     /// A minimized window's client area is empty: the app keeps the size it

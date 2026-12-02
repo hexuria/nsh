@@ -180,6 +180,14 @@ pub(crate) struct Chrome {
     /// The menu bars shown: one per window that shows the application menu
     /// ([`shows_bar`]).
     bars: RefCell<Vec<Bar>>,
+    /// The application menu.
+    pub(crate) menu: RefCell<Option<Arc<[MenuItem]>>>,
+    /// The menu bar shown (`HMENU`, 0 for none).
+    bar: Cell<isize>,
+    /// What the menu bar's items do, by command id - 1.
+    entries: RefCell<Vec<Entry>>,
+    /// The icons of the menu bar.
+    bar_icons: RefCell<MenuIcons>,
     /// The context menu to show once the batch is applied.
     popup: RefCell<Option<Popup>>,
     /// The last context-menu request, consumed by the app's next popup.
@@ -2062,6 +2070,12 @@ fn unsupported(role: Option<MenuRole>) -> bool {
         log::warn!("nsh: menu role {role:?} has no Windows equivalent; the item is left out");
     }
     skip
+/// The roles Windows has no use for.
+pub(crate) fn unsupported(role: Option<MenuRole>) -> bool {
+    matches!(
+        role,
+        Some(MenuRole::About | MenuRole::Hide | MenuRole::HideOthers | MenuRole::ShowAll)
+    )
 }
 
 /// How long a context menu waits for its icons before it opens without the
@@ -2462,6 +2476,15 @@ fn choose(
     area: Option<&NshView>,
 ) {
     let host = surface.hwnd();
+/// An item was chosen: the platform carries out its role, the app hears
+/// about the rest.
+pub(crate) fn choose(
+    surface: &Rc<Surface>,
+    id: u32,
+    role: Option<MenuRole>,
+    area: Option<&NshView>,
+) {
+    let hwnd = surface.hwnd();
     match role {
         // An embedding app's window is its own to close or keep.
         Some(MenuRole::Quit) if top_level(host) => {

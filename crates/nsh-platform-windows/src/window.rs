@@ -1781,6 +1781,8 @@ fn handle(
         }
         WM_DESTROY => {
             crate::box_none::forget(hwnd);
+            #[cfg(feature = "dev")]
+            surface.release_attachment();
             crate::window_close::destroyed(surface);
             crate::tray::destroyed(hwnd);
             crate::global_shortcut::destroyed(hwnd);
