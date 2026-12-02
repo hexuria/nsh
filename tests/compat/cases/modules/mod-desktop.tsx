@@ -13,6 +13,7 @@ import { Text, View, signal } from "nsh";
 import { Application, Menu, Tray, Window, currentWindow, displays, focusedWindow, isAvailable, titleBar, windowState, windows } from "nsh/desktop";
 
 function App() {
+  const main = currentWindow();
   const calls = signal("not called");
   const popup = signal("not shown");
   return (
@@ -23,27 +24,34 @@ function App() {
       <Text>{`Global menu: ${Menu.inGlobalMenu()} tray ${Tray.available()}`}</Text>
       <Text>{`Calls: ${calls()}`}</Text>
       <Text>{`Popup: ${popup()}`}</Text>
+      <Text>{`Current: ${main.id} ${main.main} ${main.parent} state ${main.state()}`}</Text>
+      <Text>{`Windows: ${windows().map((w) => w.id).join(",")} focused ${focusedWindow()} get ${Window.get("main") === main} ${Window.get("other")}`}</Text>
       <Window id="hidden" title="Hidden" defaultOpen>
         <Text>Inside a window</Text>
       </Window>
       <View
         testID="window"
         onPress={() => {
-          let current = "returned";
-          try {
-            currentWindow();
-          } catch (e) {
-            current = (e as { code?: string }).code ?? "no code";
-          }
+          main.set({ title: "Compat", titleBar: { style: "hidden", height: 40 }, level: "floating", taskbar: false });
+          main.set({ titleBar: { style: "default" }, level: "normal" });
+          main.setBounds({ origin: { x: 40, y: 60 }, size: { width: 800, height: 600 }, animated: false });
+          main.setPlacement({ mode: "maximized", bounds: { origin: { x: -3000, y: 10 }, size: { width: 800, height: 600 } } });
+          main.setMode("maximized");
+          main.setMode("normal");
+          main.minimize();
+          main.restore();
+          main.center();
+          main.focus();
+          main.requestAttention({ critical: true });
+          const stop = main.on("closePress", () => {});
+          stop();
           let open = "returned";
           try {
             Window.open(() => <Text>Never</Text>, { id: "other", kind: "dialog" });
           } catch (e) {
             open = (e as { code?: string }).code ?? "no code";
           }
-          calls.set(
-            `window done, current ${current}, open ${open}, windows ${windows().length} focused ${focusedWindow()} get ${Window.get("main")}`,
-          );
+          calls.set(`window done, open ${open}, close ${typeof main.close}`);
         }}
       >
         <Text>Window calls</Text>
