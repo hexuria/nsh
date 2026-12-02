@@ -2329,7 +2329,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3038,7 +3038,7 @@ dependencies = [
  "gobject-sys 0.22.9",
  "libc",
  "system-deps 9.0.0",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "chrono",
  "html5ever 0.27.0",
@@ -5554,7 +5554,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-bundler"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "dunce",
  "log",
@@ -5567,7 +5567,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -5608,7 +5608,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-dev"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -5620,7 +5620,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
@@ -5649,7 +5649,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-gpu"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "nsh-core",
  "serde_json",
@@ -5669,11 +5669,11 @@ dependencies = [
 
 [[package]]
 name = "nsh-i18n"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 
 [[package]]
 name = "nsh-js"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -5693,7 +5693,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "imagesize 0.15.0",
  "proc-macro2",
@@ -5705,7 +5705,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-package"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5762,7 +5762,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -5778,7 +5778,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-updater"
-version = "0.8.0"
+version = "0.8.0+hexuria.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -8459,7 +8459,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8526,7 +8526,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9520,10 +9520,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -11032,7 +11032,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
