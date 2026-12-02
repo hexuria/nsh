@@ -388,6 +388,12 @@ fn surface_ref(cx: *mut JsContext) -> JsValue {
 
 /// The node of the window with `key`, if it is open.
 fn node_of_key(cx: *mut JsContext, key: &str) -> Option<NodeId> {
+    // The main window is always the app's surface, as released apps
+    // expect: `Window.get("main")` is the `WindowRef` `currentWindow()`
+    // and `windows()` give, even off the desktops.
+    if key == "main" {
+        return Some(ROOT_ID);
+    }
     windows(cx)
         .list
         .borrow()
@@ -398,6 +404,9 @@ fn node_of_key(cx: *mut JsContext, key: &str) -> Option<NodeId> {
 
 /// The handle of the window at node `id` (owned), if it is open.
 fn handle_of(cx: *mut JsContext, id: NodeId) -> Option<JsValue> {
+    if id == ROOT_ID {
+        return Some(surface_ref(cx));
+    }
     windows(cx)
         .list
         .borrow()

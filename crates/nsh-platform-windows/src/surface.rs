@@ -913,21 +913,6 @@ impl Surface {
         self.control(|c| c.dispatch_event(id, kind, payload));
     }
 
-    /// A queue as an engine's ([`Surface::start`]'s sink) for a test
-    /// without one: what it is sent wakes the window and is drained there.
-    #[cfg(test)]
-    fn queue_for_test(&self) -> Sink {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let pending = Arc::new(AtomicBool::new(false));
-        *self.rx.borrow_mut() = Some(rx);
-        *self.pending.borrow_mut() = pending.clone();
-        Sink {
-            hwnd: self.hwnd.clone(),
-            tx,
-            pending,
-        }
-    }
-
     /// Records events passed to [`Surface::event`] instead of forwarding them
     /// to an engine, for unit tests without a running engine.
     #[cfg(test)]
@@ -1806,9 +1791,15 @@ mod tests {
         surface.layout_pending.set(Some((320.0, 240.0)));
         assert!(view.layout_pending());
         assert!(!surface.animating(), "layout must not change test settling");
-        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(640.0), Points(480.0))));
+        surface.handle(Message::Resized(
+            ROOT_ID,
+            Size::new(Points(640.0), Points(480.0)),
+        ));
         assert!(view.layout_pending());
-        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(320.0), Points(240.0))));
+        surface.handle(Message::Resized(
+            ROOT_ID,
+            Size::new(Points(320.0), Points(240.0)),
+        ));
         assert!(!view.layout_pending());
         surface.layout_pending.set(Some((640.0, 480.0)));
         surface.stop();
