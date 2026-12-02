@@ -32,6 +32,150 @@ use rustc_hash::FxHashMap;
 
 use crate::{app::AppView, image::AssetBase};
 
+/// A development surface identified independently of the GTK main thread.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct DevSurface {
+    pub(crate) key: u64,
+}
+
+impl DevSurface {
+    /// The native driver for this surface.
+    pub fn native(&self) -> Box<dyn nsh_testing::agent::Native> {
+        Box::new(crate::agent::LinuxNative::new(self.key))
+    }
+
+    /// Calls `read` on the GTK main thread, waiting at most ten seconds.
+    /// Returns `None` if the surface is gone or the main thread does not answer.
+    pub fn on_main<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(DevSurfaceView<'_>) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let key = self.key;
+        glib::MainContext::default().invoke_with_priority(glib::Priority::DEFAULT, move || {
+            let _ = tx.send(
+                crate::surface::Surface::by_key(key)
+                    .map(|surface| read(DevSurfaceView { surface: &surface })),
+            );
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .ok()
+            .flatten()
+    }
+}
+
+/// Main-thread access to a development surface's mounted widgets.
+#[non_exhaustive]
+pub struct DevSurfaceView<'a> {
+    surface: &'a Rc<crate::surface::Surface>,
+}
+
+impl DevSurfaceView<'_> {
+    /// The root widget of the surface.
+    pub fn root(&self) -> gtk::Widget {
+        self.surface.root.clone().upcast()
+    }
+
+    /// The GTK window containing the surface.
+    pub fn window(&self) -> Option<gtk::Window> {
+        crate::synth::window(self.surface)
+    }
+
+    /// The widget mounted for `id`.
+    pub fn widget(&self, id: nsh_core::NodeId) -> Option<gtk::Widget> {
+        self.surface
+            .mounter
+            .borrow()
+            .views
+            .get(&id)
+            .cloned()
+            .map(|view| view.upcast())
+    }
+
+    /// The node whose view takes a press at `at` in root coordinates.
+    pub fn node_at(
+        &self,
+        at: nsh_core::geometry::Point<nsh_core::geometry::Points>,
+    ) -> Option<nsh_core::NodeId> {
+        crate::input::pick_node(&self.surface.root, at.x.0, at.y.0)
+    }
+
+    /// Whether the mounted keymap contains this keystroke.
+    pub fn supports(&self, stroke: nsh_core::keymap::Keystroke) -> bool {
+        crate::keymap::supports(self.surface, stroke)
+    }
+
+    /// The currently mounted application menu.
+    pub fn menu(&self) -> Option<Arc<[nsh_core::desktop::MenuItem]>> {
+        crate::chrome::menu(self.surface)
+    }
+
+    /// Chooses an application menu action through its native dispatch path.
+    pub fn choose(&self, id: u32, role: Option<nsh_core::desktop::MenuRole>) {
+        crate::chrome::choose(self.surface, id, role);
+    }
+
+    /// Fires key binding `id` as a `KeyCommand` on the root, as the
+    /// keymap reports one it matched.
+    pub fn key_command(&self, id: u32) {
+        self.surface.event(
+            nsh_core::ROOT_ID,
+            nsh_core::EventKind::KeyCommand,
+            nsh_core::EventPayload::Value(nsh_core::PayloadValue::Number(f64::from(id))),
+        );
+    }
+
+    /// Moves the keyboard focus to `id`'s view, as Tab's traversal does
+    /// (`false` while no view is mounted for it).
+    pub fn focus_node(&self, id: nsh_core::NodeId) -> bool {
+        let Some(view) = self.surface.mounter.borrow().views.get(&id).cloned() else {
+            return false;
+        };
+        crate::key_focus::focus(&view);
+        true
+    }
+
+    /// The ids of the app's own windows currently mounted
+    /// (`Window`/`Window.open` dialog roots).
+    pub fn app_windows(&self) -> Vec<nsh_core::NodeId> {
+        crate::window::app_window_ids(self.surface)
+    }
+
+    /// The node whose view takes a press at `at` in the app window
+    /// `id`'s coordinates (`None` while it is not mounted).
+    pub fn window_node_at(
+        &self,
+        id: nsh_core::NodeId,
+        at: nsh_core::geometry::Point<nsh_core::geometry::Points>,
+    ) -> Option<nsh_core::NodeId> {
+        let (_, view) = crate::window::window_and_view(self.surface, id)?;
+        crate::input::pick_node(&view, at.x.0, at.y.0)
+    }
+
+    /// Whether the app window `id` is focused (`None` while it is not
+    /// mounted).
+    pub fn window_focused(&self, id: nsh_core::NodeId) -> Option<bool> {
+        let (window, _) = crate::window::window_and_view(self.surface, id)?;
+        Some(crate::window::is_focused(&window))
+    }
+
+    /// Resizes the app window `id`, as the window module does for an
+    /// `attributes.size` change (`false` while it is not mounted).
+    pub fn resize_window(
+        &self,
+        id: nsh_core::NodeId,
+        width: nsh_core::geometry::Points,
+        height: nsh_core::geometry::Points,
+    ) -> bool {
+        let Some((window, _)) = crate::window::window_and_view(self.surface, id) else {
+            return false;
+        };
+        window.set_default_size(width.0 as i32, height.0 as i32);
+        true
+    }
+}
+
 /// The client of the most recent session: logs go there.
 static CLIENT: Mutex<std::sync::Weak<DevClient>> = Mutex::new(std::sync::Weak::new());
 /// While connected, logs go to the dev server only (the developer's
@@ -779,5 +923,27 @@ mod tests {
             Some("https://dev.example.com/assets/")
         );
         assert_eq!(asset_base("http://x/ws"), None);
+    }
+
+    /// A surface opening offers itself to the surface hook: the
+    /// attachment the hook answers is the surface's, and the development
+    /// surface hands out a native driver.
+    #[test]
+    fn an_opening_surface_reaches_the_surface_hook() {
+        use nsh_testing::agent::{OpenedSurface, SurfaceAttachment, set_surface_hook};
+        use std::sync::Arc;
+        fn hook(opened: &OpenedSurface<'_>) -> Option<SurfaceAttachment> {
+            opened.surface.downcast_ref::<crate::dev::DevSurface>()?;
+            Some(SurfaceAttachment::new(
+                Some(Arc::new(nsh_testing::agent::Model::default())),
+                Box::new(()),
+            ))
+        }
+        // One registration a process; the test binary runs it once.
+        let _ = set_surface_hook(hook);
+        crate::gtk_test::run(|| {
+            let surface = crate::gtk_test::surface();
+            assert!(surface.attachment.borrow().is_some());
+        });
     }
 }
