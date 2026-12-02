@@ -4,7 +4,7 @@
 // `openUrl`: a promise for a URL it opens (the headless runtime answers none), one rejected with a `TypeError` for
 // a URL it never opens (it never throws). Its script checks each.
 import { Text, View, signal } from "nsh";
-import { deviceAuth, deviceAuthAvailable, horizontalSizeClass, verticalSizeClass, colorScheme, fontScale, lifecycle, localeSettings, openUrl, pixelRatio, platform, setColorScheme, wakeCount, windowSize } from "nsh";
+import { deviceAuth, deviceAuthAvailable, horizontalSizeClass, verticalSizeClass, colorScheme, fontScale, lifecycle, localeSettings, network, openUrl, pixelRatio, platform, setColorScheme, wakeCount, windowSize } from "nsh";
 
 // Compile-time shape of the prompt options; the case does not prompt.
 if (false) void deviceAuth("", { allowDeviceCredential: false });

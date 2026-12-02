@@ -220,7 +220,7 @@ absent Inside a window
 expect Calls: not called
 expect Popup: not shown
 tap id:window
-expect Calls: window done, current no code, open ERR_FEATURE_UNAVAILABLE_ON_PLATFORM, windows 1 focused null get null
+expect Calls: window done, open ERR_FEATURE_UNAVAILABLE_ON_PLATFORM, close function
 tap id:menu
 expect Calls: menu done
 expect Popup: closed
