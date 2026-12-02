@@ -53,3 +53,24 @@ keeps its shape and meaning (platforms do not carry it out, as before).
   compile-unverified on the authoring machine (Linux); each is the
   same one-shape change (drop the counted write when stale, carry it
   out otherwise).
+
+## Windows behaviour measured against v0.8.0
+
+Measured on Windows with the native `nsh test` driver. The branch is
+`up/otp-input` plus the Windows compile fixes on `fix/up/otp-input`; the
+baseline is clean upstream `v0.8.0`.
+
+| step | `fix/up/otp-input` | upstream `v0.8.0` | status |
+|---|---|---|---|
+| fast six digits | `123456` | `123456` | unchanged |
+| tap in the middle, type | `123945` after `12345`, tap at the 3/4 boundary, type `9` | not directly measurable: the OTP is not pressable by a semantic test agent; without the tap the digit lands at the end as `123459` | fixed on the branch |
+| select all, type | `8` | unchanged `123459` | fixed on the branch |
+| paste six digits | `654321` | `654321` | unchanged |
+| paste four digits | `4321` | `4321` | unchanged |
+| middle Backspace | `1245` after `12345`, tap at the 3/4 boundary, Backspace | not directly measurable: the OTP is not pressable by a semantic test agent; at the end it becomes `1234` | fixed on the branch |
+
+Clean upstream `v0.8.0`'s OTP input is not pressable by a semantic test
+agent (`no pressable view matches label:Verification code, 6 digits`), so
+the middle-tap baseline rows above use the same script without the tap and
+state that limitation. The upstream pull request text must claim only what
+this table shows.

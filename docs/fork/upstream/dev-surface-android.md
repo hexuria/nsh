@@ -10,8 +10,10 @@ native driver, the display density, the surface's `NshView` and the Java VM —
 is offered to the surface hook as the surface opens, with attachments kept on
 the UI thread.
 
-**How tested:** compiles for the Android target with and without the feature;
-verification on an Android machine/emulator.
+**How tested:** compiles for `aarch64-linux-android` with and without the
+feature (locally against NDK r27, and the line's Android CI leg checks both on
+every push); runtime verification on an Android machine or emulator is
+pending.
 
 ## Public API
 

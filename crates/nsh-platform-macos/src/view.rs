@@ -4198,6 +4198,31 @@ pub(crate) fn backing_scale_of(view: &NSView) -> CGFloat {
     }
 }
 
+#[cfg(feature = "dev")]
+impl NshView {
+    /// The view's parent view, if it is attached to one: the logical
+    /// hierarchy as the surface mounted it, not AppKit's subview order.
+    pub fn parent_view(&self) -> Option<NshView> {
+        self.parent_view_inner()
+    }
+
+    /// Its child views, bottom to top: its leaves, when it has them.
+    pub fn child_views(&self) -> Vec<NshView> {
+        self.child_views_inner()
+    }
+}
+
+#[cfg(not(feature = "dev"))]
+impl NshView {
+    pub(crate) fn parent_view(&self) -> Option<NshView> {
+        self.parent_view_inner()
+    }
+
+    pub(crate) fn child_views(&self) -> Vec<NshView> {
+        self.child_views_inner()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4261,30 +4286,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.max((100.0, 100.0)), (100.0, 200.0));
-    }
-}
-
-#[cfg(feature = "dev")]
-impl NshView {
-    /// The view's parent view, if it is attached to one: the logical
-    /// hierarchy as the surface mounted it, not AppKit's subview order.
-    pub fn parent_view(&self) -> Option<NshView> {
-        self.parent_view_inner()
-    }
-
-    /// Its child views, bottom to top: its leaves, when it has them.
-    pub fn child_views(&self) -> Vec<NshView> {
-        self.child_views_inner()
-    }
-}
-
-#[cfg(not(feature = "dev"))]
-impl NshView {
-    pub(crate) fn parent_view(&self) -> Option<NshView> {
-        self.parent_view_inner()
-    }
-
-    pub(crate) fn child_views(&self) -> Vec<NshView> {
-        self.child_views_inner()
     }
 }
