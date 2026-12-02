@@ -91,6 +91,25 @@ jobs:
         with:
           components: clippy
 
+      # rustc receives one `-L` per dependency build unit. Keep the cargo
+      # home's share of those paths short: the runner's profile path alone
+      # otherwise adds enough repeated characters to pass Windows's command
+      # line limit in the examples' full development host. The junction keeps
+      # the dependency cache at the same physical `~/.cargo` directory.
+      - name: Keep Cargo's build paths short
+        shell: pwsh
+        run: |
+          $cargoHomeDir = Join-Path $env:USERPROFILE '.cargo'
+          New-Item -ItemType Directory -Force -Path $cargoHomeDir | Out-Null
+          if (-not (Test-Path -LiteralPath 'C:\c')) {
+            New-Item -ItemType Junction -Path 'C:\c' -Target $cargoHomeDir | Out-Null
+          }
+          if ((Get-Item -LiteralPath 'C:\c').PSIsContainer) {
+            'CARGO_HOME=C:\c' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          } else {
+            Write-Warning 'C:\c exists and is not a directory; Cargo uses its default home.'
+          }
+
       # huacnlee/cargo, and the dependencies' builds: main's runs save
       # them, pull requests restore them.
       - name: Cargo

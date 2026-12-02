@@ -2269,20 +2269,23 @@ fn a_command_without_a_search_field_takes_the_keyboard_on_focus(cx: &mut TestApp
     let (view, cx) = cx.add_window_view(|window, cx| AppView::new(inline_options(), window, cx));
     view.update(cx, |view, _| view.load(App::Js(Bundle::source(code))));
     cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
-    // `focus()` moves the keyboard from the field to the command.
+    // `focus()` moves the keyboard from the field to the command. Its
+    // focus event still has to make the engine round trip that mounts the
+    // command's keys before they can be pressed.
+    let surface = view.read_with(cx, |view, _| view.surface().clone());
     let start = Instant::now();
     loop {
         cx.run_until_parked();
         let moved = view.read_with(cx, |view, _| {
             crate::key_focus::focused(view.surface()).is_some()
                 && crate::text_input::focused(view.surface()).is_none()
-        });
+        }) && crate::keymap::mounted(&surface);
         if moved {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(10),
-            "the command never took the focus"
+            "the command never took the focus with its keys"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
