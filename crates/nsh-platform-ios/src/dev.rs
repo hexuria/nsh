@@ -82,11 +82,96 @@ pub fn init_logging() {
 /// Names the sessions' views to their test agents.
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
+type ConnectedCallback = Arc<dyn Fn(&DevClient, &dyn Fn(&str, &str)) + Send + Sync>;
+type ConnectedCallbacks = Arc<Mutex<Vec<ConnectedCallback>>>;
+
+/// Read-only access to a development surface's mounted native views.
+#[non_exhaustive]
+pub struct MountedViews<'a> {
+    inner: &'a Inner,
+}
+
+impl<'a> MountedViews<'a> {
+    pub(crate) fn new(inner: &'a Inner) -> Self {
+        Self { inner }
+    }
+
+    /// Whether the surface currently has a running mounter.
+    pub fn is_available(&self) -> bool {
+        self.inner.with_mounter(|_| ()).is_some()
+    }
+
+    /// The native view owned by the running mounter for `id`.
+    pub fn get(&self, id: nsh_core::NodeId) -> Option<Retained<UIView>> {
+        self.inner
+            .with_mounter(|mounter| mounter.ui_view(id))
+            .flatten()
+    }
+
+    /// Fires key binding `id` as a `KeyCommand` on the root, as the keymap
+    /// reports one it matched: an exact binding fires even when its chord
+    /// equals another's. `false` while no surface is running.
+    pub fn key_command(&self, id: u32) -> bool {
+        self.inner
+            .with_mounter(|mounter| {
+                mounter.target().dispatch(
+                    nsh_core::ROOT_ID,
+                    nsh_core::EventKind::KeyCommand,
+                    nsh_core::EventPayload::Value(nsh_core::PayloadValue::Number(f64::from(id))),
+                );
+            })
+            .is_some()
+    }
+}
+
+/// A development session's native surface, usable from a worker thread.
+///
+/// Supplied to [`nsh_testing::agent::surface_opened`]. Native access returns
+/// `None` after the view or its window closes.
+#[derive(Clone)]
+pub struct DevelopmentSurface {
+    key: u64,
+    connected: ConnectedCallbacks,
+}
+
+impl DevelopmentSurface {
+    /// Creates the existing native input driver for this surface.
+    pub fn native(&self) -> Box<dyn nsh_testing::agent::Native> {
+        Box::new(crate::agent::IosNative::new(self.key))
+    }
+
+    /// Reads the container, window and mounted native views on the main queue.
+    ///
+    /// Call from a worker thread, never from the main queue. The lookup returns
+    /// only native views owned by the running surface's mounter.
+    pub fn with_views<R: Send>(
+        &self,
+        read: impl FnOnce(&UIView, &objc2_ui_kit::UIWindow, &MountedViews<'_>) -> R + Send,
+    ) -> Option<R> {
+        crate::agent::IosNative::new(self.key).with_views(read)
+    }
+
+    /// Calls `callback` on the main queue whenever the development client connects.
+    ///
+    /// The callback receives the client and the host's error-overlay function
+    /// (`title`, `message`). Register before returning from the surface hook.
+    pub fn on_connected(
+        &self,
+        callback: impl Fn(&DevClient, &dyn Fn(&str, &str)) + Send + Sync + 'static,
+    ) {
+        self.connected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::new(callback));
+    }
+}
+
 /// A connection to a dev server, loading its bundles into one view.
 pub(crate) struct DevSession {
     /// Keeps the client (and its thread) alive.
     _client: Arc<DevClient>,
     ui: Rc<RefCell<DevUi>>,
+    _attachment: Option<nsh_testing::agent::SurfaceAttachment>,
 }
 
 impl DevSession {
@@ -101,6 +186,15 @@ impl DevSession {
         // queue is serial, so it comes before the bundle).
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         crate::agent::register(key, view.clone());
+        let attachment = nsh_testing::agent::surface_opened(
+            &nsh_testing::agent::OpenedSurface::new(&DevelopmentSurface {
+                key,
+                connected: ui.borrow().connected.clone(),
+            }),
+        );
+        if let Some(model) = attachment.as_ref().and_then(|a| a.model.clone()) {
+            view.upgrade()?.set_observer_model(model);
+        }
         let tested = Arc::new(MainThreadBound::new(view.clone(), mtm));
         let tester = nsh_testing::agent::Tester::new(move |model| {
             let tested = tested.clone();
@@ -159,6 +253,7 @@ impl DevSession {
                 Some(DevSession {
                     _client: client,
                     ui,
+                    _attachment: attachment,
                 })
             }
             Err(err) => {
@@ -187,6 +282,7 @@ impl DevSession {
 
 #[derive(Default)]
 struct DevUi {
+    connected: ConnectedCallbacks,
     /// Build the app runs (loaded, or reached by hot updates): the server
     /// run it came from and its number.
     running: Option<(u64, u64)>,
@@ -247,7 +343,23 @@ fn device_name(mtm: MainThreadMarker) -> String {
 fn handle(view: &Rc<Inner>, ui: &Rc<RefCell<DevUi>>, event: DevEvent) {
     let container = &view.container;
     match event {
-        DevEvent::Connected => hide_status(ui),
+        DevEvent::Connected => {
+            hide_status(ui);
+            let client = view.dev().as_ref().map(|session| session._client.clone());
+            let callbacks = ui
+                .borrow()
+                .connected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(client) = client {
+                for callback in callbacks {
+                    callback(&client, &|title, message| {
+                        show_error(ui, container, title, message, false);
+                    });
+                }
+            }
+        }
         DevEvent::Disconnected => {
             show_status(ui, container, "Dev server disconnected — reconnecting…")
         }

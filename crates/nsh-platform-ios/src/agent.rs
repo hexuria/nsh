@@ -80,6 +80,19 @@ impl IosNative {
         }
     }
 
+    pub(crate) fn with_views<R: Send>(
+        &self,
+        read: impl FnOnce(&UIView, &UIWindow, &crate::dev::MountedViews<'_>) -> R + Send,
+    ) -> Option<R> {
+        self.on_main(move |view, window| {
+            read(
+                &view.container,
+                window,
+                &crate::dev::MountedViews::new(view),
+            )
+        })
+    }
+
     /// `f` with the view and its window on the main queue, waited for;
     /// `None` once either is gone.
     fn on_main<R: Send>(&self, f: impl FnOnce(&Inner, &UIWindow) -> R + Send) -> Option<R> {
