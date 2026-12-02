@@ -2033,15 +2033,6 @@ fn secondary_pressing(mtm: MainThreadMarker) -> bool {
         })
 }
 
-    scripted_type()
-        .or_else(|| {
-            NSApplication::sharedApplication(mtm)
-                .currentEvent()
-                .map(|e| e.r#type())
-        })
-        .is_some_and(|t| t == NSEventType::LeftMouseDown)
-}
-
 /// Whether the event AppKit handles is a mouse wheel or trackpad scroll.
 fn scrolling(mtm: MainThreadMarker) -> bool {
     scroll_event(mtm).is_some()

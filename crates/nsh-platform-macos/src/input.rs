@@ -4212,7 +4212,7 @@ pub(crate) fn hidden_field_at(
     y: f32,
 ) -> Option<Retained<objc2_app_kit::NSView>> {
     let hit = pick(root, x, y)?;
-    if hit.native {
+    if hit.native.is_some() {
         return None;
     }
     // In the picked view's coordinates, as `native_at` takes them; from
