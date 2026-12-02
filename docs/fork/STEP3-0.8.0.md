@@ -1,5 +1,14 @@
 # STEP 3 — the new line against the old (line/0.8.0 vs 6436aae3)
 
+> **Update (owner decision, same day): the menu observer patch is DROPPED.**
+> The module machine built `nsh-global-menu` on upstream v0.8.0's public API alone:
+> `nsh_core::element::desktop::application_menu()` (reactive),
+> `choose_application_menu_item(&MenuAction)` and
+> `nsh_platform_linux::presenting_window()` — all three verified public at v0.8.0.
+> K2b is reverted on the line (`cb49a40ab`), `up/menu-observer` is deleted, and the
+> line carries exactly ONE series: the development surface.
+
+
 Every file an A or D commit of the old line touched (154 commits, 173 files), diffed
 mechanically between `6436aae3` and this line. Verdicts per file group; the per-commit
 destinations are in PLAN-0.8.0.md.
@@ -11,9 +20,8 @@ destinations are in PLAN-0.8.0.md.
   the D rows marked DROP in the plan: frame batching in core, draw-ahead, sheet above
   keyboard, allowBackup, adaptive icons, coalesced pen samples, the RN handler aliases,
   MD5 publishing) or deliberately not carried (below).
-- **38 files differ from both** — exactly the carried surface: the two patch series
-  (the development surface in nsh-testing and the five platform crates, the menu observer
-  in the linux chrome), the version stamp (Cargo.toml) and the runner adaptation
+- **38 files differ from both** — exactly the carried surface: the one carried patch series
+  (the development surface in nsh-testing and the five platform crates), the version stamp (Cargo.toml) and the runner adaptation
   (the two workflow files). Nothing else differs. This is the proof the line is minimal.
 - **1 file byte-identical to the old line** (nsh-platform-android/src/surface.rs): the fork's
   dev-surface file, new on upstream's tree — carried intentionally.

@@ -91,6 +91,10 @@ as an **nshm**, not carried, not upstreamed. What it needs, honestly:
   recommend: carry exactly that observer patch (small, semantics-preserving) and module everything
   else.
 
+> **Update: the menu observer is NOT needed — upstream v0.8.0's public API suffices**
+> (`application_menu()` reactive, `choose_application_menu_item`, linux `presenting_window()`).
+> The KDE global menu is a pure module; the line carries only the development surface.
+
 ## Destination tables
 
 Destinations: **DROP** (upstream v0.8.0 already does it or it is obsolete) · **UP** (prepare as
