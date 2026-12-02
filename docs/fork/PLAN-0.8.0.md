@@ -279,6 +279,30 @@ reason no public API suffices).
 - Window identity: upstream semantics as decided in #71.
 - version string: `0.8.0+hexuria.N` on the line branch only, if tooling accepts build metadata.
 
+## Evidence round 1 (2026-12-02): checks settled, branches prepared
+
+Settled by tests run on clean v0.8.0 (scratch tests `zz_*`, uncommitted; harness gap noted where
+it is itself evidence):
+
+| row | verdict | evidence |
+|---|---|---|
+| pen/touch coalesced samples (#71 checklist) | **DROP** | upstream v0.8.0 `merge_move` (crates/nsh-core/src/ops.rs:1478) keeps the pending move's own position and samples in `coalesced` verbatim — the fork's fix is upstream's shape already |
+| RN handler names `29727f28c` `55af6cd7f` | **DROP** | upstream ops.rs:197-202: `ChangeText = "onChangeText" as "onChange"`, `SubmitEditing`, `PressDown`/`PressUp` same — both names accepted natively, payload `EventPayload::Text` documented |
+| Taffy scroll-margin pin | **DROP** | ported pin test `zz_a_last_direct_child_s_bottom_margin_adds_scroll_room` **passes** on clean v0.8.0 (nsh-core unit tests) — upstream's Taffy keeps the bottom margin |
+| OTP `bf52b6fe7` (typing order) | **DROP** | fork's burst tests ported to v0.8.0 **pass**: `a_burst_of_keys_keeps_its_order`, `a_key_during_the_rewrite_is_not_dropped`, `a_composition_mid_entry_drops_no_key` — upstream handles burst ordering (its own later otp work, 4ec4ee2b6 era) |
+| OTP `07313d52f`/`6f2afaa8e` (selection, caret, paste) | **UP** | `zz_a_users_selection_is_not_pinned_away` **FAILS** on v0.8.0: upstream answers a user selection with `SetSelection{2,2}` pinning it away. Tap-on-cell caret placement fails structurally: no pressable over the cells, no `SetSelection` machinery in upstream's otp_input.rs. One upstream PR "otp input: keep the user's selection and place the caret from the cells", with the ported tests. Harness note: the tests needed `type_in_burst`/`input_selection` helpers the upstream harness lacks — the PR includes the small harness additions |
+| 4 subject-only B rows (`af0d38666` `2428db615` `484e43863` `ed2f4c409`) | **B confirmed** | upstream has the same change by content, not just subject (verified `484e43863` vs upstream `bab871b45` line by line; all four carry upstream PR numbers) |
+| batch spreading `da5392b2a`, text pictures `19da95c00` | **DROP** | upstream v0.8.0 core has `pace.rs`: "Views out of sight spread over turns" — the fork's macOS-side spreading is superseded by upstream's core-side design |
+| `411a99e42` patched sources | **DROP** | upstream rust_app.rs handles the app's `[patch]` of nsh git sources structurally (rust_app.rs:45, 2134, 2221); final confirmation in STEP 3's tree diff |
+| `8c78cfd6d` App Store MD5 | **DROP** | upstream publish_ios.rs:970-971 commits the MD5 checksum |
+| `e9252ebe7` lines canvas | **DROP-CHECK (open)** | unresolved — needs a rendering comparison no Linux machine can run; deferred to the Mac machine |
+| `57b0661a6` android nav bar/cutout | **UP — branch pushed** | `up/android-insets` from upstream main: WindowSetup extraction (upstream's JDK-test idiom) + WindowSetupTest; full java runtime compiles against android-35, test passes on JDK |
+| `9fb1f7f80` windows dialog owner | **UP — branch pushed** | `up/windows-file-dialog-owner`: owner_of truth-table test; compile-unverified here (Windows-only crate) |
+| `c39ebd851`+`ea6157ce6` recent items | **UP — branch pushed** | `up/windows-dialogs-recent-items`: real COM dialog read-back tests (the fork's own tests, ported); compile-unverified here |
+
+Not yet settled (queued): `da5392b2a` fine detail (text pictures within pace.rs), the ElementRef
+`item_offset` absence confirmation, `e9252ebe7` (needs the Mac machine).
+
 ## STEP-3 note
 
 Before pushing the re-applied line, diff its tree against `6436aae3` for every file an A or D commit
