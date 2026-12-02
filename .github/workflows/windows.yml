@@ -5,6 +5,9 @@ name: Windows
 # --target windows`, `cargo run` on Windows).
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.8.0]
   # Pull requests test every change before it merges; main runs every three
   # hours when it moved, instead of on every push, which only tested again what its pull request
   # had, and saves the dependencies' caches pull requests restore.
