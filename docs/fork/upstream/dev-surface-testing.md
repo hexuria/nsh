@@ -1,6 +1,6 @@
 # PR: up/dev-surface-testing (from upstream main)
 
-**Title:** testing: Read a mounted screen's views, shortcuts and menu; a surface hook
+**Title:** testing: Read a mounted screen, snapshot it remotely; a surface hook
 
 **Body:**
 
@@ -20,9 +20,16 @@ This is the engine side, in `nsh-testing` only, read-only and inert until used:
   a `Remove` detaches (the node is kept for re-insertion), only a `Delete`
   drops it.
 - `Screen::keymap` / application menu as installed by the batches.
+  `Screen::mounted(ROOT)` reads the root as the mount items aimed at it
+  built it, not a static default.
+- `snapshot.rs`: the owned wire form of a mounted screen (views, keymap,
+  application menu), without runtime objects or menu images — a remote exact
+  scene needs the whole screen over the wire, where the partial accessibility
+  tree cannot serve.
 - `Model::screen` reads the screen the applied batches built, `Model::frame`
   reports a requested animation frame, and the model resets for an engine
-  replacement.
+  replacement and answers the snapshot.
+- `SceneQuery::ScreenSnapshot` carries the snapshot over the dev protocol.
 - `set_surface_hook` registers once; a surface opening offers itself through
   `OpenedSurface` and keeps what the hook answers (`SurfaceAttachment`: the
   `Model` the tool mirrors the screen into, plus the tool's guard).
@@ -41,4 +48,5 @@ attachment, refusal of a foreign surface).
 nsh-testing: `Screen::mounted`, `children`, `stack_screens`, `keymap`,
 `app_menu`; `MountedView`, `MountedSpan`; `Model::screen`, `frame`, `reset`;
 feature `agent`: `set_surface_hook`, `surface_opened`, `OpenedSurface`,
-`SurfaceAttachment`.
+`SurfaceAttachment`, `ScreenSnapshot` and its view/keymap/menu snapshots.
+nsh-dev: `SceneQuery::ScreenSnapshot`.

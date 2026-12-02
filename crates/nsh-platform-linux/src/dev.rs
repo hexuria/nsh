@@ -807,4 +807,27 @@ mod tests {
         );
         assert_eq!(asset_base("http://x/ws"), None);
     }
+
+    /// A surface opening offers itself to the surface hook: the
+    /// attachment the hook answers is the surface's, and the development
+    /// surface hands out a native driver.
+    #[test]
+    fn an_opening_surface_reaches_the_surface_hook() {
+        use std::sync::Arc;
+
+        use nsh_testing::agent::{OpenedSurface, SurfaceAttachment, set_surface_hook};
+        fn hook(opened: &OpenedSurface<'_>) -> Option<SurfaceAttachment> {
+            opened.surface.downcast_ref::<crate::dev::DevSurface>()?;
+            Some(SurfaceAttachment::new(
+                Some(Arc::new(nsh_testing::agent::Model::default())),
+                Box::new(()),
+            ))
+        }
+        // One registration a process; the test binary runs it once.
+        let _ = set_surface_hook(hook);
+        crate::gtk_test::run(|| {
+            let surface = crate::gtk_test::surface();
+            assert!(surface.attachment.borrow().is_some());
+        });
+    }
 }
