@@ -1274,7 +1274,7 @@ unsafe extern "C" fn window_component(
 
 /// `<Window>`'s scene off the desktops: its content while open, else null.
 unsafe extern "C" fn mobile_window_run(
-    cx: *mut JsContext,
+    _cx: *mut JsContext,
     _this: JsValue,
     _argc: c_int,
     _argv: *mut JsValue,
