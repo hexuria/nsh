@@ -453,7 +453,7 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
             // SAFETY: reads this thread's active window.
             let active = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
             let hwnd = if active.0.is_null() { surface.hwnd() } else { active };
-            choose(surface, hwnd, 0, Some(*role), None);
+            choose_in_window(surface, hwnd, 0, Some(*role), None);
         }
         // Quits as above, then the runner starts the app again; an
         // embedding app's window is its own.
@@ -2447,14 +2447,14 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
         .find(|b| b.hwnd == hwnd)
         .and_then(|b| b.entries.get((command as usize).wrapping_sub(1)).copied());
     if let Some(entry) = entry {
-        choose(surface, hwnd, entry.id, entry.role, None);
+        choose_in_window(surface, hwnd, entry.id, entry.role, None);
     }
 }
 
 /// An item was chosen in window `hwnd` (its menu bar, a context menu it
 /// showed, a shortcut pressed in it): the platform carries out its role on
 /// that window, the app hears about the rest.
-fn choose(
+fn choose_in_window(
     surface: &Rc<Surface>,
     hwnd: HWND,
     id: u32,
@@ -2522,15 +2522,15 @@ fn choose(
     }
 }
 
-/// Chooses an application-menu item for the surface's own window.
+/// An item on the main window's application menu was chosen without a menu area.
 #[cfg(feature = "dev")]
-pub(crate) fn choose_action(
+pub(crate) fn choose(
     surface: &Rc<Surface>,
     id: u32,
     role: Option<MenuRole>,
     area: Option<&NshView>,
 ) {
-    choose(surface, surface.hwnd(), id, role, area);
+    choose_in_window(surface, surface.hwnd(), id, role, area);
 }
 
 /// Closes window `hwnd` as the window menu's Close does: the app hears a
@@ -2618,13 +2618,13 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
     {
         surface.chrome.tracked_popup.borrow_mut().take();
         if let Some((id, role)) = surface.chrome.test_choice.take() {
-            choose(surface, hwnd, id, role, area.as_ref());
+            choose_in_window(surface, hwnd, id, role, area.as_ref());
         }
     }
     if let Some(entry) = entries.get(chosen.wrapping_sub(1)).copied() {
         match actions.get((entry.id as usize).wrapping_sub(1)) {
             Some(action) => action(surface),
-            None => choose(surface, hwnd, entry.id, entry.role, area.as_ref()),
+            None => choose_in_window(surface, hwnd, entry.id, entry.role, area.as_ref()),
         }
     }
     // The app's `Menu.popup` promise settles.
@@ -2706,7 +2706,7 @@ pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     match found {
         Some((id, role)) => {
             let hwnd = crate::app_window::hwnd_showing(surface, &surface.input_root());
-            choose(surface, hwnd, id, role, None);
+            choose_in_window(surface, hwnd, id, role, None);
             true
         }
         None => false,
@@ -3077,7 +3077,7 @@ mod tests {
         let (_, text) = selectable_text(&surface);
         assert!(crate::input::show_context_menu(&surface, &text));
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3089,7 +3089,7 @@ mod tests {
 
         // The request was consumed even if the popup was cancelled.
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3138,7 +3138,7 @@ mod tests {
                 },
             );
             let popup = surface.chrome.app_popup(Arc::from([]), None);
-            choose(
+            choose_in_window(
                 &surface,
                 surface.hwnd(),
                 0,
@@ -3163,7 +3163,7 @@ mod tests {
         button.insert_before(&surface.root, None);
         assert!(crate::access::activate(&surface, &button));
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3181,7 +3181,7 @@ mod tests {
         bar_of(&surface, Entry { id: 7, role: None });
         menu_command(&surface, surface.hwnd(), 1);
         let popup = surface.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &surface,
             surface.hwnd(),
             0,
@@ -3198,7 +3198,7 @@ mod tests {
         assert!(crate::input::show_context_menu(&first, &text));
         let second = Surface::new(Environment::default());
         let popup = second.chrome.app_popup(Arc::from([]), None);
-        choose(
+        choose_in_window(
             &second,
             second.hwnd(),
             0,

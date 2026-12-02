@@ -101,6 +101,30 @@ impl DevSurface {
     }
 }
 
+/// The text edit menu's current state, for a development surface.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevEditMenu {
+    /// The focused text input.
+    pub input: Option<NodeId>,
+    /// Whether it has a selection.
+    pub selection: bool,
+    /// Whether it is a masked field.
+    pub secure: bool,
+    /// The menu rows Windows would show.
+    pub items: Vec<DevEditMenuItem>,
+}
+
+/// One text edit menu row.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DevEditMenuItem {
+    /// Its standard role (`None`: Delete).
+    pub role: Option<nsh_core::desktop::MenuRole>,
+    /// Whether it is enabled now.
+    pub enabled: bool,
+}
+
 #[cfg(feature = "dev")]
 impl DevSurfaceRef<'_> {
     /// Whether the engine has yet to lay out at the window's size.
@@ -148,12 +172,92 @@ impl DevSurfaceRef<'_> {
 
     /// Chooses an application menu action without a menu area.
     pub fn choose_menu_action(&self, id: u32, role: Option<nsh_core::desktop::MenuRole>) {
-        crate::chrome::choose_action(self.surface, id, role, None);
+        crate::chrome::choose(self.surface, id, role, None);
     }
 
     /// Whether Windows supports this menu role.
     pub fn supports_menu_role(&self, role: Option<nsh_core::desktop::MenuRole>) -> bool {
         !crate::chrome::unsupported(role)
+    }
+
+    /// Fires key binding `id` as a `KeyCommand` on the root.
+    pub fn key_command(&self, id: u32) {
+        self.surface.event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            EventPayload::Value(nsh_core::PayloadValue::Number(id as f64)),
+        );
+    }
+
+    /// The root ids of the app's own windows (`Window.open`).
+    pub fn app_windows(&self) -> Vec<NodeId> {
+        crate::app_window::ids(self.surface)
+    }
+
+    /// The native target at `x`/`y` in app window `id`'s coordinates.
+    pub fn window_node_at(&self, id: NodeId, x: f32, y: f32) -> Option<NodeId> {
+        let root = crate::app_window::root_view(self.surface, id)?;
+        crate::input::pick_node(&root, x, y)
+    }
+
+    /// Whether app window `id` holds Win32 foreground focus.
+    pub fn window_focused(&self, id: NodeId) -> Option<bool> {
+        let hwnd = crate::app_window::hwnd_of(self.surface, id)?;
+        let focused = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        Some(focused == hwnd)
+    }
+
+    /// Resizes app window `id`'s client area.
+    pub fn resize_window(&self, id: NodeId, width: i32, height: i32) -> bool {
+        let Some(hwnd) = crate::app_window::hwnd_of(self.surface, id) else {
+            return false;
+        };
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                width,
+                height,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
+            )
+        }
+        .is_ok()
+    }
+
+    /// The focused input's edit-menu state.
+    pub fn edit_menu(&self) -> Option<DevEditMenu> {
+        crate::text_input::edit_menu_state(self.surface)
+    }
+
+    /// Carries out one edit-menu role on the focused input.
+    pub fn press_edit_menu_role(
+        &self,
+        role: Option<nsh_core::desktop::MenuRole>,
+    ) -> Result<(), String> {
+        crate::text_input::press_edit_menu_role(self.surface, role)
+    }
+
+    /// Closes the open native menu, including the text edit menu.
+    pub fn close_edit_menu(&self) -> bool {
+        crate::chrome::close_open_menu(self.surface).is_ok()
+    }
+
+    /// Windows' clipboard sequence number.
+    pub fn clipboard_generation(&self) -> Option<u64> {
+        Some(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } as u64)
+    }
+
+    /// Whether the clipboard's text is exactly `expected`, without exposing it.
+    pub fn clipboard_text_is(&self, expected: &str) -> Option<bool> {
+        crate::system::clipboard_text().map(|text| text == expected)
+    }
+
+    /// Input `id`'s UTF-16 selection range.
+    pub fn input_selection(&self, id: NodeId) -> Option<(u32, u32)> {
+        crate::text_input::input_selection(self.surface, id)
     }
 }
 
@@ -1276,7 +1380,8 @@ impl Surface {
                 self.resize_late.set(false);
                 // A late report of an earlier, equal size (A, B, A) clears this
                 // too early; telling them apart needs a resize generation.
-                if id == ROOT_ID && self.layout_pending.get() == Some((size.width.0, size.height.0))
+                if id == ROOT_ID
+                    && self.layout_pending.get() == Some((size.width.0, size.height.0))
                 {
                     self.layout_pending.set(None);
                 }
@@ -2198,15 +2303,9 @@ mod tests {
         surface.layout_pending.set(Some((320.0, 240.0)));
         assert!(view.layout_pending());
         assert!(!surface.animating(), "layout must not change test settling");
-        surface.handle(Message::Resized(
-            ROOT_ID,
-            Size::new(Points(640.0), Points(480.0)),
-        ));
+        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(640.0), Points(480.0))));
         assert!(view.layout_pending());
-        surface.handle(Message::Resized(
-            ROOT_ID,
-            Size::new(Points(320.0), Points(240.0)),
-        ));
+        surface.handle(Message::Resized(ROOT_ID, Size::new(Points(320.0), Points(240.0))));
         assert!(!view.layout_pending());
         surface.layout_pending.set(Some((640.0, 480.0)));
         surface.stop();

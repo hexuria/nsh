@@ -862,6 +862,8 @@ pub enum TestStep {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "query", rename_all = "snake_case")]
 pub enum SceneQuery {
+    /// The mounted views and application commands.
+    ScreenSnapshot,
     /// The textual accessibility value of a composite input, if supplied.
     InputValueText {
         /// The input selector.
