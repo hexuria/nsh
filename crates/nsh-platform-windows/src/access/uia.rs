@@ -232,12 +232,20 @@ fn intersect(a: Area, b: Area) -> Area {
 
 /// The view's bounds in root points, and whether any of it shows (inside
 /// the window and the views that clip it).
-fn placement(view: &NshView) -> Option<(Area, bool)> {
+fn placement(surface: &Surface, view: &NshView) -> Option<(Area, bool)> {
     let mut chain = vec![view.clone()];
     while let Some(p) = chain.last().and_then(NshView::parent_view) {
         chain.push(p);
     }
     chain.reverse();
+    // A window of the app's own is the top of its accessibility tree even
+    // where the compatibility structure still has its root below the hidden
+    // host: clips outside that window must not make its content offscreen.
+    let window = chain
+        .iter()
+        .rposition(|v| crate::app_window::is_window(surface, v.id()))
+        .unwrap_or(0);
+    let chain = &chain[window..];
     let root = chain.first()?;
     let (w, h) = {
         let s = root.try_state()?;
@@ -834,7 +842,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                 Var::bool(focused.is_some_and(|f| f == *view))
             }
             UIA_IsOffscreenPropertyId => {
-                Var::bool(!placement(view).is_some_and(|(_, shown)| shown))
+                Var::bool(!placement(&t.surface, view).is_some_and(|(_, shown)| shown))
             }
             UIA_IsPasswordPropertyId => {
                 Var::bool(crate::text_input::accessible_value(view).is_some_and(|v| v.password))
@@ -950,7 +958,7 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
         let t = self.target()?;
-        let Some(((x, y, w, h), _)) = placement(&t.view) else {
+        let Some(((x, y, w, h), _)) = placement(&t.surface, &t.view) else {
             return Ok(UiaRect::default());
         };
         let id = window_of(&t.surface, &t.view);
@@ -1354,5 +1362,74 @@ mod tests {
             intersect((0.0, 0.0, 10.0, 10.0), (20.0, 0.0, 5.0, 5.0)).2,
             0.0
         );
+    }
+
+    #[test]
+    fn visibility_is_clipped_by_the_views_own_window_not_the_host() {
+        use nsh_core::{
+            Bounds, MountItem, Point, Size,
+            desktop::{DesktopCommand, OpenWindow, WindowAttributes, WindowKind, WindowOptions},
+        };
+
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        surface.root.state_mut().frame =
+            Bounds::new(Point::default(), Size::new(Points(1440.0), Points(900.0)));
+
+        let mut open = OpenWindow::default();
+        open.options = WindowOptions::new("main");
+        open.options.kind = WindowKind::Normal;
+        open.options.attributes = WindowAttributes::for_kind(WindowKind::Normal);
+        {
+            let mut m = surface.mounter.borrow_mut();
+            for item in [
+                MountItem::Create {
+                    id: 7,
+                    kind: ViewKind::Modal,
+                },
+                MountItem::Insert {
+                    parent: ROOT_ID,
+                    child: 7,
+                    before: None,
+                },
+                MountItem::Command {
+                    id: 7,
+                    command: Command::Desktop(Box::new(DesktopCommand::OpenWindow(Box::new(open)))),
+                },
+            ] {
+                m.apply(surface, &item);
+            }
+            m.end_batch(surface);
+        }
+        let window = crate::app_window::root_view(surface, 7).unwrap();
+        window.state_mut().frame =
+            Bounds::new(Point::default(), Size::new(Points(1600.0), Points(900.0)));
+        // The compatibility tree can still have the window root below the
+        // hidden host. UIA must nevertheless measure visibility from the
+        // window whose HWND exposes the view.
+        window.insert_before(&surface.root, None);
+
+        let view = NshView::new(8, ViewKind::View);
+        view.state_mut().frame = Bounds::new(
+            Point::new(Points(1562.0), Points(38.0)),
+            Size::new(Points(28.0), Points(28.0)),
+        );
+        view.insert_before(&window, None);
+
+        let outside = NshView::new(9, ViewKind::View);
+        outside.state_mut().frame = Bounds::new(
+            Point::new(Points(1620.0), Points(38.0)),
+            Size::new(Points(28.0), Points(28.0)),
+        );
+        outside.insert_before(&window, None);
+
+        let (_, shown) = placement(surface, &view).unwrap();
+        assert!(shown, "a view inside the wider window is visible to UIA");
+        let (_, outside_shown) = placement(surface, &outside).unwrap();
+        assert!(!outside_shown, "a view outside its own window is offscreen");
+
+        crate::app_window::close_all(surface);
+        // SAFETY: the test app host window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(app.hwnd()) };
     }
 }
