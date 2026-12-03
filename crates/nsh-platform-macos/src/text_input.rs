@@ -1422,6 +1422,10 @@ fn with_focused<R>(
             (area, area.ivars().get().cloned())
         } else if let Some(editor) = object.downcast_ref::<FieldEditor>() {
             (editor, field_ctx(editor))
+        } else if let Some(editor) = object.downcast_ref::<NSTextView>() {
+            // A secure field edits with AppKit's own editor, not `FieldEditor`;
+            // its delegate is still the field being edited.
+            (editor, text_view_field_ctx(editor))
         } else {
             return Err("no input of the app has the focus".into());
         };
@@ -1596,13 +1600,27 @@ fn editor_surface(editor: &FieldEditor) -> Option<Rc<Surface>> {
     field_ctx(editor)?.surface.upgrade()
 }
 
-/// The input of the field `editor` edits (its delegate, while it edits).
-fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+/// The input context of a field object, of either line-field class.
+fn field_ctx_of(object: &AnyObject) -> Option<Ctx> {
+    if let Some(field) = object.downcast_ref::<TextField>() {
+        field.ivars().get().cloned()
+    } else {
+        object
+            .downcast_ref::<SecureField>()
+            .and_then(|field| field.ivars().get().cloned())
+    }
+}
+
+/// The input a text view edits for a field (its delegate, while it edits).
+fn text_view_field_ctx(editor: &NSTextView) -> Option<Ctx> {
     let delegate = editor.delegate()?;
     let object: &AnyObject = ProtocolObject::as_ref(&*delegate);
-    object
-        .downcast_ref::<TextField>()
-        .and_then(|field| field.ivars().get().cloned())
+    field_ctx_of(object)
+}
+
+/// The input of the field `editor` edits (its delegate, while it edits).
+fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+    text_view_field_ctx(editor)
 }
 
 /// A paste into the field `editor` edits: [`Ctx::pasting`].
