@@ -5,6 +5,7 @@
     "webview": {
       "hosts": [],
       "input": true
-    }
+    },
+    "windows": true
   }
 }
