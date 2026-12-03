@@ -320,6 +320,7 @@ The line is the v0.8.0 tag plus these upstream commits, cherry-picked unchanged
 
 - `58f3605fc` textInput: Inserting autofill replacing text into a selection selects it (#3991) — the OTP selection work needs upstream's caret behavior.
 - `ec910abcb` bundler: Let nsh run take modules that await at their top level (#3932) — the rust-exports example's app awaits its Rust module at the top level; the web test's bundler dropped the module.
+- `37b09d308` bundler: Link nsh:rt on demand again in the app module (#4092) — the namespace receiver took `nsh:rt` whole, which the web CSP refuses; upstream's own fix for the rust-exports web module rendering nothing.
 
 The CI pin beside them: `.github/workflows/compat.yml` checks out
 `longbridge/nsh-compat` at `d85057ee8dbe007a3f27095b78e47e1581e3b308` (#75),
