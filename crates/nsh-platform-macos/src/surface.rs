@@ -1180,6 +1180,7 @@ impl Surface {
         self.anim.borrow().finishing()
             || self.frame_callbacks.borrow().len() > self.cosmetic_frames.get()
             || !self.queued.borrow().is_empty()
+            || self.native.hosted_content_loading()
     }
 
     /// Keeps the model `nsh test --target` steps see of the app
