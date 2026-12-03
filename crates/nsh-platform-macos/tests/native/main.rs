@@ -24,6 +24,8 @@ mod ime;
 mod input_focus;
 #[cfg(target_os = "macos")]
 mod input_hidden;
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod secure_focus;
 #[cfg(target_os = "macos")]
 mod keyboard;
 #[cfg(target_os = "macos")]
@@ -96,6 +98,9 @@ fn main() {
                 window_alert::run();
             } else if std::env::var_os("NSH_INPUT_FOCUS_CHECK_ONLY").is_some() {
                 input_focus::run();
+            } else if std::env::var_os("NSH_SECURE_FOCUS_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                secure_focus::run();
             } else if std::env::var_os("NSH_INPUT_HIDDEN_CHECK_ONLY").is_some() {
                 input_hidden::run();
             } else if std::env::var_os("NSH_FPS_COLLAPSE_CHECK_ONLY").is_some() {
