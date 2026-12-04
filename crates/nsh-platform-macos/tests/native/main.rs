@@ -12,6 +12,8 @@
 //! ```sh
 //! NSH_MOUNT_BENCH_ONLY=1 cargo test --release -p nsh-platform-macos --test native -- --ignored
 //! ```
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod agent_viewport;
 #[cfg(target_os = "macos")]
 mod blur_focus;
 #[cfg(target_os = "macos")]
@@ -154,7 +156,10 @@ fn main() {
     } else {
         #[cfg(target_os = "macos")]
         {
-            if std::env::var_os("NSH_LAYOUT_ANIMATION_BENCH").is_some() {
+            if std::env::var_os("NSH_AGENT_VIEWPORT_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                agent_viewport::run();
+            } else if std::env::var_os("NSH_LAYOUT_ANIMATION_BENCH").is_some() {
                 layout_animation_bench::run();
             } else if std::env::var_os("NSH_TAP_FEEDBACK_CHECK_ONLY").is_some() {
                 tap_feedback::run();
