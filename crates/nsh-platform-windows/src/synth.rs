@@ -202,7 +202,7 @@ pub(crate) fn press(surface: &Rc<Surface>, vk: u16, modifiers: Modifiers) {
 /// the focused one, else the first open one (a background host focuses no
 /// window: it stands in, as the headless model does). The host is never a
 /// user window: `None` only when the app shows none.
-fn user_window(surface: &Rc<Surface>, target: NodeId) -> Option<NodeId> {
+pub(crate) fn user_window(surface: &Rc<Surface>, target: NodeId) -> Option<NodeId> {
     if target != nsh_core::ROOT_ID {
         return Some(target);
     }
@@ -214,6 +214,19 @@ fn user_window(surface: &Rc<Surface>, target: NodeId) -> Option<NodeId> {
                 .find(|&id| crate::app_window::hwnd_of(surface, id) == Some(hwnd))
         })
         .or_else(|| ids.first().copied())
+}
+
+/// The viewport of the window a desktop test step acts in, in points: the
+/// visible app window [`user_window`] chooses, never the hidden host that
+/// owns its surface.
+pub(crate) fn viewport(surface: &Rc<Surface>, target: NodeId) -> (f32, f32) {
+    if let Some(id) = user_window(surface, target)
+        && let Some(root) = crate::app_window::root_view(surface, id)
+    {
+        let size = root.state().frame.size;
+        return (size.width.0, size.height.0);
+    }
+    surface.size()
 }
 
 pub(crate) fn resize(surface: &Rc<Surface>, target: NodeId, w: f32, h: f32) {
@@ -389,4 +402,67 @@ fn drawn(
         px[2] = b;
     }
     Ok((rgba, pixels.width, pixels.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::{
+        Bounds, Command, MountItem, Point, Points, Size, ViewKind,
+        desktop::{
+            DesktopCommand, OpenWindow, WindowAttributes, WindowKind, WindowOptions,
+        },
+    };
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    use super::*;
+
+    fn open_test_window(surface: &Rc<Surface>, id: NodeId) {
+        let mut opts = OpenWindow::default();
+        opts.options = WindowOptions::new(format!("window-{id}"));
+        opts.options.kind = WindowKind::Normal;
+        opts.options.attributes = WindowAttributes::for_kind(opts.options.kind);
+        let mut m = surface.mounter.borrow_mut();
+        for item in [
+            MountItem::Create {
+                id,
+                kind: ViewKind::Modal,
+            },
+            MountItem::Insert {
+                parent: ROOT_ID,
+                child: id,
+                before: None,
+            },
+            MountItem::Command {
+                id,
+                command: Command::Desktop(Box::new(DesktopCommand::OpenWindow(Box::new(opts)))),
+            },
+        ] {
+            m.apply(surface, &item);
+        }
+        m.end_batch(surface);
+    }
+
+    #[test]
+    fn the_desktop_agents_root_viewport_is_the_app_window_not_the_hidden_host() {
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        surface.root.state_mut().frame = Bounds::new(
+            Point::default(),
+            Size::new(Points(1440.0), Points(900.0)),
+        );
+        open_test_window(surface, 7);
+        let root = crate::app_window::root_view(surface, 7).unwrap();
+        root.state_mut().frame = Bounds::new(
+            Point::default(),
+            Size::new(Points(1600.0), Points(900.0)),
+        );
+
+        assert_eq!(user_window(surface, ROOT_ID), Some(7));
+        assert_eq!(viewport(surface, ROOT_ID), (1600.0, 900.0));
+        assert_eq!(viewport(surface, 7), (1600.0, 900.0));
+
+        crate::app_window::close_all(surface);
+        // SAFETY: the test app host window.
+        let _ = unsafe { DestroyWindow(app.hwnd()) };
+    }
 }

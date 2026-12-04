@@ -165,6 +165,7 @@ impl WindowsNative {
         let target = self.target.clone();
         self.on_main(move |s| {
             let id = target.load(Ordering::Relaxed) as NodeId;
+            let id = crate::synth::user_window(s, id).unwrap_or(ROOT_ID);
             let _root = (id != ROOT_ID)
                 .then(|| crate::app_window::enter(s, id))
                 .flatten();
@@ -258,7 +259,13 @@ impl Native for WindowsNative {
     }
 
     fn viewport(&self) -> Size<Points> {
-        let (width, height) = self.on_main(|s| s.size()).unwrap_or((0.0, 0.0));
+        let target = self.target.clone();
+        let (width, height) = self
+            .on_main(move |s| {
+                let id = target.load(Ordering::Relaxed) as NodeId;
+                crate::synth::viewport(s, id)
+            })
+            .unwrap_or((0.0, 0.0));
         Size::new(Points(width), Points(height))
     }
 
@@ -537,6 +544,7 @@ impl Native for WindowsNative {
         window: NodeId,
     ) -> Result<Option<nsh_core::desktop::WindowState>, String> {
         self.on_main(move |s| {
+            let window = crate::synth::user_window(s, window).unwrap_or(window);
             if window == ROOT_ID {
                 crate::window_state::state(s.hwnd())
             } else {
@@ -548,6 +556,7 @@ impl Native for WindowsNative {
 
     fn press_window_close(&self, window: NodeId) -> Result<(), String> {
         self.on_main(move |s| {
+            let window = crate::synth::user_window(s, window).unwrap_or(window);
             let hwnd = if window == ROOT_ID {
                 Some(s.hwnd())
             } else {

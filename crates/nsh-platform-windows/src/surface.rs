@@ -139,6 +139,12 @@ impl DevSurfaceRef<'_> {
 
     /// The native target at root coordinates, including hosted items.
     pub fn pick_node(&self, x: f32, y: f32) -> Option<NodeId> {
+        if self.surface.input_root.borrow().is_none()
+            && let Some(id) = crate::synth::user_window(self.surface, ROOT_ID)
+            && let Some(root) = crate::app_window::root_view(self.surface, id)
+        {
+            return crate::input::pick_node(&root, x, y);
+        }
         crate::input::pick_node(&self.surface.input_root(), x, y)
     }
 
