@@ -136,10 +136,19 @@ fn work_area_of(hwnd: HWND) -> Option<RECT> {
 }
 
 /// What `rect` takes beyond the frame the desktop compositor shows of
-/// `hwnd`: `None` without its answer, or with one that is not of this
-/// rectangle (a frame not inside it, or past a frame's width from it).
+/// `hwnd`: `None` without its answer, with one that is not of this
+/// rectangle (a frame not inside it, or past a frame's width from it), or
+/// before the window shows (the compositor's frame is its whole rectangle
+/// then, which would read as no invisible border).
 fn frame_margins(hwnd: HWND, rect: RECT) -> Option<Margins> {
-    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows::Win32::{
+        Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::IsWindowVisible,
+    };
+    // SAFETY: a plain query of a window handle.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return None;
+    }
     let mut frame = RECT::default();
     // SAFETY: a RECT out value, as the attribute is.
     let ok = unsafe {
@@ -170,7 +179,9 @@ fn frame_margins(hwnd: HWND, rect: RECT) -> Option<Margins> {
 /// rectangle) gives and takes. A maximized or full screen window's frame
 /// is not its normal one; what it was the last time the window was in
 /// the normal mode is ([`crate::window::normal_margins`]), else what the
-/// system's frame leaves invisible.
+/// system's frame leaves invisible. A window not shown yet has no frame
+/// in the compositor (its extended frame bounds are its whole rectangle),
+/// so its answer is not asked for.
 fn normal_margins(hwnd: HWND) -> Margins {
     let dpi = window::dpi(hwnd);
     if !zoomed(hwnd)
@@ -380,6 +391,9 @@ pub(crate) fn set_mode(hwnd: HWND, mode: WindowMode) {
         return;
     }
     if hidden(hwnd) {
+        if let Some(placement) = window::held_placement(hwnd) {
+            window::hold_placement(hwnd, Some(WindowPlacement::new(mode, placement.bounds)));
+        }
         hold_mode(hwnd, mode);
         return;
     }
@@ -483,6 +497,17 @@ pub(crate) fn set_bounds(hwnd: HWND, frame: &WindowFrame) {
             flags,
         )
     };
+    if hidden(hwnd)
+        && let Some(placement) = window::held_placement(hwnd)
+    {
+        window::hold_placement(
+            hwnd,
+            Some(WindowPlacement::new(
+                placement.mode,
+                moved(placement.bounds, frame),
+            )),
+        );
+    }
 }
 
 /// `bounds` with what `frame` gives.
@@ -511,6 +536,17 @@ pub(crate) fn set_placement(hwnd: HWND, placement: WindowPlacement) {
     if !top_level(hwnd) {
         return;
     }
+    // Moved to a monitor of another scale, Windows rescales it
+    // (`WM_DPICHANGED`), even hidden: place it again at the new scale.
+    let dpi = window::dpi(hwnd);
+    place(hwnd, placement);
+    if window::dpi(hwnd) != dpi {
+        place(hwnd, placement);
+    }
+    window::hold_placement(hwnd, hidden(hwnd).then_some(placement));
+}
+
+fn place(hwnd: HWND, placement: WindowPlacement) {
     let Some(mut native) = placement_of(hwnd) else {
         return;
     };
@@ -821,6 +857,66 @@ mod tests {
         assert_eq!(moved(start, &frame).size.width, px(300.0));
     }
 
+    /// An unshown window's compositor frame is its whole rectangle, not
+    /// evidence that it has no invisible border.
+    #[test]
+    fn an_unshown_window_does_not_use_the_compositors_empty_frame() {
+        if crate::gfx::get().is_err() {
+            return;
+        }
+        let surface = Surface::new(Default::default());
+        let hwnd =
+            window::create(&surface, "NSH unshown frame test", (300, 200), None, false).unwrap();
+        assert!(hidden(hwnd), "the window was shown");
+        let rect = window_rect(hwnd).unwrap();
+        assert_eq!(frame_margins(hwnd, rect), None);
+        let visible = visible_rect(hwnd).unwrap();
+        let expected = crate::chrome::invisible_frame(hwnd);
+        assert_eq!(
+            (
+                visible.left - rect.left,
+                visible.top - rect.top,
+                rect.right - visible.right,
+                rect.bottom - visible.bottom,
+            ),
+            expected
+        );
+        // SAFETY: the test's own window.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// A placement given before the first show is the one the shown window
+    /// has, visible borders included.
+    #[test]
+    fn a_window_placed_while_hidden_shows_at_the_bounds_asked_for() {
+        if crate::gfx::get().is_err() {
+            return;
+        }
+        let surface = Surface::new(Default::default());
+        let hwnd = window::create(
+            &surface,
+            "NSH hidden placement test",
+            (300, 200),
+            None,
+            false,
+        )
+        .unwrap();
+        let bounds = Bounds::new(point(px(120.0), px(90.0)), size(px(360.0), px(240.0)));
+        set_placement(hwnd, WindowPlacement::new(WindowMode::Normal, bounds));
+        assert!(hidden(hwnd), "the window was shown");
+        window::show(hwnd);
+        let got = state(hwnd).unwrap().placement.bounds;
+        assert!(
+            (got.size.width.0 - bounds.size.width.0).abs() < 1.0
+                && (got.size.height.0 - bounds.size.height.0).abs() < 1.0
+                && (got.origin.x.0 - bounds.origin.x.0).abs() < 1.0
+                && (got.origin.y.0 - bounds.origin.y.0).abs() < 1.0,
+            "shown at {got:?}, asked for {bounds:?}"
+        );
+        // SAFETY: the test's own window.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
     /// Windows changes a window's mode by showing it: a hidden window keeps
     /// hidden, reads the mode asked for and takes it when it shows.
     #[test]
@@ -861,5 +957,77 @@ mod tests {
         assert!((state.placement.bounds.origin.x.0 - 120.0).abs() < 1.0);
         // SAFETY: the test's own window.
         let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn a_window_placed_on_a_monitor_of_another_scale_keeps_its_size() {
+        if crate::gfx::get().is_err() {
+            return;
+        }
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+        // Per-monitor aware, as the app is (`app.rs`).
+        // SAFETY: a plain call; the context is put back below.
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        refresh();
+        let surface = Surface::new(Default::default());
+        let hwnd = window::create(
+            &surface,
+            "NSH placement scale test",
+            (300, 200),
+            None,
+            false,
+        )
+        .unwrap();
+        let start = window::dpi(hwnd);
+        let other = displays().into_iter().find(|display| {
+            let at = display.visible_bounds;
+            let probe = Bounds::new(at.origin, size(px(1.0), px(1.0)));
+            with_screens(|screens| screens.logical_screen(probe).map(|s| s.scale))
+                .is_some_and(|scale| (scale * 96.0).round() as u32 != start)
+        });
+        if let Some(display) = other {
+            let area = display.visible_bounds;
+            let bounds = Bounds::new(
+                point(area.origin.x + px(40.0), area.origin.y + px(40.0)),
+                size(px(434.0), px(287.0)),
+            );
+            let placed = |label: &str| {
+                let state = state(hwnd).unwrap();
+                assert_ne!(window::dpi(hwnd), start, "{label}: the window did not move");
+                let got = state.placement.bounds;
+                assert!(
+                    (got.size.width.0 - bounds.size.width.0).abs() < 1.0
+                        && (got.size.height.0 - bounds.size.height.0).abs() < 1.0
+                        && (got.origin.x.0 - bounds.origin.x.0).abs() < 1.0
+                        && (got.origin.y.0 - bounds.origin.y.0).abs() < 1.0,
+                    "{label}: placed at {got:?}, asked for {bounds:?}"
+                );
+            };
+            set_placement(hwnd, WindowPlacement::new(WindowMode::Normal, bounds));
+            assert!(hidden(hwnd), "the window was shown");
+            placed("hidden");
+            // SAFETY: the test's own window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            placed("shown");
+            let home = Bounds::new(point(px(40.0), px(40.0)), size(px(434.0), px(287.0)));
+            set_placement(hwnd, WindowPlacement::new(WindowMode::Normal, home));
+            assert_eq!(window::dpi(hwnd), start);
+            let got = state(hwnd).unwrap().placement.bounds;
+            assert!(
+                (got.size.width.0 - 434.0).abs() < 1.0 && (got.size.height.0 - 287.0).abs() < 1.0,
+                "back: placed at {got:?}"
+            );
+        }
+        // SAFETY: the test's own window.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            SetThreadDpiAwarenessContext(previous);
+        }
+        refresh();
     }
 }
