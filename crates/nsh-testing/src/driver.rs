@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::{
     DragOptions,
     headless::{DialogAnswer, Headless},
+    input::InputEvent,
     module::{LocaleSettingsOptions, NetworkStateOptions},
 };
 
@@ -79,6 +80,16 @@ pub(crate) trait Driver: Send {
     /// Pastes `content` into the input `selector` names, as the user's
     /// paste does with it on the clipboard.
     fn paste(&mut self, selector: &str, content: &nsh_core::PasteEvent) -> Result<(), String>;
+    /// Types, presses keys and pastes into the input `selector` names in
+    /// one batch ([`InputEvent`]): the input is resolved and focused once,
+    /// the events reach the app in array order without letting it catch up
+    /// between them (a key or a paste lands while the app is still
+    /// applying the previous edit, the same way every time), and the step
+    /// settles once at the end.
+    fn input(&mut self, selector: &str, events: &[InputEvent]) -> Result<(), String> {
+        let _ = (selector, events);
+        Err("`input` runs headless for now".into())
+    }
     fn choose_menu_item(&mut self, label: &str) -> Result<(), String>;
     fn close_menu(&mut self) -> Result<(), String>;
     fn back(&mut self) -> Result<(), String>;
@@ -295,6 +306,9 @@ impl Driver for Headless {
     }
     fn paste(&mut self, selector: &str, content: &nsh_core::PasteEvent) -> Result<(), String> {
         Headless::paste(self, selector, content)
+    }
+    fn input(&mut self, selector: &str, events: &[InputEvent]) -> Result<(), String> {
+        Headless::input(self, selector, events)
     }
     fn choose_menu_item(&mut self, label: &str) -> Result<(), String> {
         Headless::choose_menu_item(self, label)

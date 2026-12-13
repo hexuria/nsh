@@ -2524,6 +2524,52 @@ impl Headless {
         self.insert_text(id, &content.text);
     }
 
+    /// The step `input(<selector>, <events>)`: the input `selector` names
+    /// takes the focus once, then every event reaches the app in array
+    /// order with nothing settled between them — a key or a paste lands
+    /// while the app is still applying the previous edit, as input typed
+    /// ahead of the app does — and the step settles once at the end
+    /// ([`Headless::press_keys`] types keys ahead the same way).
+    pub fn input(
+        &mut self,
+        selector: &str,
+        events: &[crate::input::InputEvent],
+    ) -> Result<(), String> {
+        let id = self.input_step(
+            selector,
+            format!("input({selector}, {} events)", events.len()),
+        )?;
+        self.input_with(InputModality::Keyboard);
+        for event in events {
+            match event {
+                crate::input::InputEvent::Type(text) => {
+                    for c in text.chars() {
+                        let multiline = self.screen.input(id).is_some_and(|i| i.config.multiline);
+                        if c == '\n' && !multiline {
+                            self.return_key(id);
+                        } else {
+                            self.key(id, c);
+                        }
+                    }
+                }
+                crate::input::InputEvent::Key(keys) => {
+                    // A hardware key where the focus is: the input the batch
+                    // focused, unless an event before it moved the focus (a
+                    // return that blurs), as the platforms deliver it.
+                    if self.send_key(keys)? {
+                        break;
+                    }
+                }
+                crate::input::InputEvent::Paste(content) => {
+                    if self.screen.focused() == Some(id) {
+                        self.paste_into(id, content);
+                    }
+                }
+            }
+        }
+        self.done()
+    }
+
     /// `text` goes into input `id` as the user's edit (a paste, the app's
     /// `insertText`): at the end, where the caret is here (a single line
     /// takes line breaks as spaces; within `maxLength`), one `onChange`,
