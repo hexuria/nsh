@@ -302,30 +302,72 @@ pub(crate) fn may_make_web_view(app: &RustApp) -> bool {
 }
 
 /// What the app's own Rust code may use that no bundle import tells
-/// about, by what a source file under one of its crates' directories
-/// spells: a web view (`WebView`, `web_view`, anywhere in a name), or the
-/// functions that make the rest, `load_sound`, `audio_player` and `video`
-/// (called, or named by a path). Its runner keeps their features then.
-/// Those count only as whole names, not the types they return: `Sound`
-/// and `Video` are common in other names (`Win32_SoundDevice`, an icon
-/// set's `Icon::Video`).
+/// about, by what active library source files under its crates'
+/// directories spell: a web view (`WebView`, `WebViewOperation`,
+/// `WebViewRequest`, `web_view`, `web_view_html`, `web_view_available`),
+/// or the functions that make the rest, `load_sound`, `audio_player` and
+/// `video` (called, or named by a path). Its runner keeps their features
+/// then. Comments, string literals, `tests/`/`benches/`/`examples/`/`src/bin/`,
+/// and items or modules gated on `cfg(test)` or non-default `cfg(feature = ...)`
+/// are ignored so docs, tests and dev-only features do not pull in large
+/// system libraries like WebKitGTK. Names count only as whole identifiers:
+/// `Sound`, `Video`, `WKWebView` and `WebView2` are not NSH's elements.
 pub(crate) fn rust_code_use(app: &RustApp) -> crate::native_features::RustCodeUse {
-    fn read(dir: &Path, found: &mut crate::native_features::RustCodeUse) {
+    use std::collections::HashSet;
+
+    fn read(dir: &Path, crate_root: &Path, found: &mut crate::native_features::RustCodeUse) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
         for e in entries.flatten() {
             let path = e.path();
             let name = e.file_name();
+            let name_str = name.to_string_lossy();
             if path.is_dir() {
-                if name != "target" && !name.to_string_lossy().starts_with('.') {
-                    read(&path, found);
+                if name_str == "target" || name_str.starts_with('.') {
+                    continue;
                 }
-            } else if path.extension().is_some_and(|x| x == "rs")
-                && let Ok(s) = std::fs::read_to_string(&path)
+                if dir == crate_root
+                    && matches!(name_str.as_ref(), "tests" | "benches" | "examples")
+                {
+                    continue;
+                }
+                if dir == crate_root.join("src") && name_str == "bin" {
+                    continue;
+                }
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                files.push(path);
+            }
+        }
+        // Scan `lib.rs` / `mod.rs` first so `#[cfg(...)] mod foo;` excludes
+        // sibling `foo.rs` and `foo/` before we inspect them.
+        files.sort_by_key(|p| {
+            let n = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
+            if n == "lib.rs" || n == "mod.rs" { 0 } else { 1 }
+        });
+        let mut excluded_mods = HashSet::new();
+        for path in files {
+            if let Some(stem) = path.file_stem().and_then(|x| x.to_str())
+                && excluded_mods.contains(stem)
             {
-                found.web_view |= s.contains("WebView") || s.contains("web_view");
-                for (before, name, after) in names(&s) {
+                continue;
+            }
+            if let Ok(s) = std::fs::read_to_string(&path) {
+                let no_comments = strip_rust_comments(&s);
+                let active = active_rust_code(&no_comments, &mut excluded_mods);
+                for (before, name, after) in names(&active) {
+                    found.web_view |= matches!(
+                        name,
+                        "WebView"
+                            | "WebViewOperation"
+                            | "WebViewRequest"
+                            | "web_view"
+                            | "web_view_html"
+                            | "web_view_available"
+                    );
                     let sound = name == "load_sound";
                     found.sound |= sound;
                     found.media |= sound
@@ -335,6 +377,348 @@ pub(crate) fn rust_code_use(app: &RustApp) -> crate::native_features::RustCodeUs
                 }
             }
         }
+        for path in dirs {
+            if let Some(name) = path.file_name().and_then(|x| x.to_str())
+                && excluded_mods.contains(name)
+            {
+                continue;
+            }
+            read(&path, crate_root, found);
+        }
+    }
+    /// Strip `//...` and nested `/*...*/` comments while preserving string
+    /// and char literals intact.
+    fn strip_rust_comments(code: &str) -> String {
+        let bytes = code.as_bytes();
+        let mut out = String::with_capacity(code.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(end) = skip_string_or_char(bytes, i) {
+                out.push_str(&code[i..end]);
+                i = end;
+            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(' ');
+            } else {
+                let ch = code[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+    /// If `bytes[i..]` starts a Rust string, raw string, byte/C string, or
+    /// char literal (not a lifetime), return the byte index right after it.
+    fn skip_string_or_char(bytes: &[u8], i: usize) -> Option<usize> {
+        let prev_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        // Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+        let raw_r = if !prev_ident && bytes[i] == b'r' {
+            Some(i)
+        } else if !prev_ident
+            && i + 1 < bytes.len()
+            && matches!(bytes[i], b'b' | b'c')
+            && bytes[i + 1] == b'r'
+        {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(r_pos) = raw_r {
+            let mut j = r_pos + 1;
+            let mut hashes = 0usize;
+            while j < bytes.len() && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                j += 1;
+                while j < bytes.len() {
+                    if bytes[j] == b'"' {
+                        let mut k = j + 1;
+                        let mut matched = 0usize;
+                        while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                            matched += 1;
+                            k += 1;
+                        }
+                        if matched == hashes {
+                            return Some(k);
+                        }
+                    }
+                    j += 1;
+                }
+                return Some(bytes.len());
+            }
+        }
+        // Normal / byte / C string: "...", b"...", c"..."
+        let quote = if bytes[i] == b'"' {
+            Some(i)
+        } else if !prev_ident
+            && i + 1 < bytes.len()
+            && matches!(bytes[i], b'b' | b'c')
+            && bytes[i + 1] == b'"'
+        {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(q) = quote {
+            let mut j = q + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                } else if bytes[j] == b'"' {
+                    return Some(j + 1);
+                } else {
+                    j += 1;
+                }
+            }
+            return Some(bytes.len());
+        }
+        // Char or byte char literal (avoiding lifetimes like `'a` / `'static`).
+        let tick = if bytes[i] == b'\'' {
+            Some(i)
+        } else if !prev_ident && i + 1 < bytes.len() && bytes[i] == b'b' && bytes[i + 1] == b'\'' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(t) = tick
+            && t + 2 < bytes.len()
+        {
+            if bytes[t + 1] == b'\\' {
+                let mut j = t + 2;
+                if j < bytes.len() {
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'\'' {
+                    return Some(j + 1);
+                }
+            } else if let Ok(rest) = std::str::from_utf8(&bytes[t + 1..])
+                && let Some(ch) = rest.chars().next()
+            {
+                let after = t + 1 + ch.len_utf8();
+                if after < bytes.len() && bytes[after] == b'\'' {
+                    return Some(after + 1);
+                }
+            }
+        }
+        None
+    }
+    /// Three-valued evaluation of a `cfg(...)` expression for default
+    /// release builds: `Some(false)` means `test` or a non-default
+    /// `feature = "..."` disables the item; `Some(true)` means forced on;
+    /// `None` means target-dependent (treated as potentially active).
+    fn eval_cfg(expr: &str) -> Option<bool> {
+        let s = expr.trim();
+        if s == "test" {
+            return Some(false);
+        }
+        if let Some(rest) = s.strip_prefix("feature")
+            && rest.trim_start().starts_with('=')
+        {
+            return Some(false);
+        }
+        if let Some(inner) = strip_call(s, "not") {
+            return eval_cfg(inner).map(|b| !b);
+        }
+        if let Some(inner) = strip_call(s, "all") {
+            let mut all_true = true;
+            for part in split_top_level(inner) {
+                match eval_cfg(part) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_true = false,
+                }
+            }
+            return all_true.then_some(true);
+        }
+        if let Some(inner) = strip_call(s, "any") {
+            let mut all_false = true;
+            for part in split_top_level(inner) {
+                match eval_cfg(part) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => all_false = false,
+                }
+            }
+            return all_false.then_some(false);
+        }
+        None
+    }
+    fn strip_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+        let rest = s.strip_prefix(name)?.trim_start();
+        let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+        Some(inner)
+    }
+    fn split_top_level(s: &str) -> Vec<&str> {
+        let bytes = s.as_bytes();
+        let mut parts = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if let Some(end) = skip_string_or_char(bytes, i) {
+                i = end;
+            } else {
+                match bytes[i] {
+                    b'(' => depth += 1,
+                    b')' => depth = depth.saturating_sub(1),
+                    b',' if depth == 0 => {
+                        parts.push(&s[start..i]);
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        if start < s.len() {
+            parts.push(&s[start..]);
+        }
+        parts
+    }
+    /// Find the matching closing delimiter (`]` or `}`) for `bytes[open]`.
+    fn find_matching(bytes: &[u8], open: usize, open_b: u8, close_b: u8) -> usize {
+        let mut depth = 1usize;
+        let mut i = open + 1;
+        while i < bytes.len() && depth > 0 {
+            if let Some(end) = skip_string_or_char(bytes, i) {
+                i = end;
+            } else {
+                if bytes[i] == open_b {
+                    depth += 1;
+                } else if bytes[i] == close_b {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+        }
+        i
+    }
+    /// Remove items gated on `cfg(test)` or non-default `cfg(feature = ...)`,
+    /// recording any excluded out-of-line `mod <name>;` declarations, and
+    /// replace string/char literals with spaces.
+    fn active_rust_code(code: &str, excluded_mods: &mut HashSet<String>) -> String {
+        let bytes = code.as_bytes();
+        let mut out = String::with_capacity(code.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(end) = skip_string_or_char(bytes, i) {
+                out.push(' ');
+                i = end;
+            } else if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                let close = find_matching(bytes, i + 1, b'[', b']');
+                let attr = code[i + 2..close.saturating_sub(1)].trim();
+                let excluded = strip_call(attr, "cfg").is_some_and(|e| eval_cfg(e) == Some(false));
+                if excluded {
+                    i = skip_gated_item(code, close, excluded_mods);
+                    out.push(' ');
+                } else {
+                    out.push(' ');
+                    i = close;
+                }
+            } else {
+                let ch = code[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+    /// Skip one Rust item (and any following outer attributes attached to it)
+    /// starting at `pos`. If the item is an out-of-line `mod <name>;`, record
+    /// `<name>` in `excluded_mods`.
+    fn skip_gated_item(code: &str, mut i: usize, excluded_mods: &mut HashSet<String>) -> usize {
+        let bytes = code.as_bytes();
+        // Skip whitespace and any additional `#[...]` attributes on the item.
+        loop {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+                i = find_matching(bytes, i + 1, b'[', b']');
+            } else {
+                break;
+            }
+        }
+        let item_start = i;
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        while i < bytes.len() {
+            if let Some(end) = skip_string_or_char(bytes, i) {
+                i = end;
+            } else {
+                match bytes[i] {
+                    b'(' => {
+                        paren += 1;
+                        i += 1;
+                    }
+                    b')' => {
+                        paren = paren.saturating_sub(1);
+                        i += 1;
+                    }
+                    b'[' => {
+                        bracket += 1;
+                        i += 1;
+                    }
+                    b']' => {
+                        bracket = bracket.saturating_sub(1);
+                        i += 1;
+                    }
+                    b';' if paren == 0 && bracket == 0 => {
+                        let header = &code[item_start..i];
+                        if let Some(m) = out_of_line_mod_name(header) {
+                            excluded_mods.insert(m.to_owned());
+                        }
+                        return i + 1;
+                    }
+                    b'{' if paren == 0 && bracket == 0 => {
+                        return find_matching(bytes, i, b'{', b'}');
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+        bytes.len()
+    }
+    /// If `header` is `[pub(...)] mod <ident>`, return `<ident>`.
+    fn out_of_line_mod_name(header: &str) -> Option<&str> {
+        let mut rest = header.trim();
+        if let Some(after_pub) = rest.strip_prefix("pub")
+            && after_pub
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace() || c == '(')
+        {
+            rest = after_pub.trim_start();
+            if rest.starts_with('(') {
+                let end = rest.find(')')?;
+                rest = rest[end + 1..].trim_start();
+            }
+        }
+        let name = rest.strip_prefix("mod")?.trim();
+        (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .then_some(name)
     }
     /// The names `code` spells, each with the code before and after it.
     fn names(code: &str) -> impl Iterator<Item = (&str, &str, &str)> {
@@ -351,7 +735,7 @@ pub(crate) fn rust_code_use(app: &RustApp) -> crate::native_features::RustCodeUs
     }
     let mut found = crate::native_features::RustCodeUse::default();
     for dir in &app.watched {
-        read(dir, &mut found);
+        read(dir, dir, &mut found);
     }
     found
 }
@@ -5527,6 +5911,64 @@ mod tests {
                 web_view: true,
                 ..Default::default()
             }
+        );
+        assert_eq!(
+            case("let _w: WebView = web_view_html(html, None);"),
+            RustCodeUse {
+                web_view: true,
+                ..Default::default()
+            }
+        );
+        // Comments, string literals, and unrelated OS web-view types do not
+        // pull in NSH's webview feature (and Linux's WebKitGTK).
+        assert_eq!(
+            case(
+                "// web_view(url)\n\
+                 /// WebView docs\n\
+                 /* outer /* WebView */ web_view() */\n\
+                 fn f() { let _ = \"WebView web_view\"; let _ = c\"WKWebView\"; let _ = r#\"WebView\"#; let _ = WKWebView; let _ = WebView2; }"
+            ),
+            RustCodeUse::default()
+        );
+        // Test-only and non-default feature-gated items & modules are ignored,
+        // while `not(test)` and `any(windows, test)` stay active.
+        assert_eq!(
+            case(
+                "#[cfg(test)]\nmod tests { fn t() { web_view(u); } }\n\
+                 #[cfg(feature = \"print-oracle\")]\nfn oracle() { web_view(u); }\n\
+                 #[cfg(all(target_os = \"macos\", feature = \"print-oracle\"))]\nfn mac_oracle() { web_view(u); }\n\
+                 #[cfg(any(test, feature = \"print-oracle\"))]\nfn both() { web_view(u); }\n"
+            ),
+            RustCodeUse::default()
+        );
+        assert_eq!(
+            case("#[cfg(not(test))]\nfn f() { web_view(u); }"),
+            RustCodeUse {
+                web_view: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            case("#[cfg(any(windows, test))]\nfn f() { web_view(u); }"),
+            RustCodeUse {
+                web_view: true,
+                ..Default::default()
+            }
+        );
+        // Out-of-line feature-gated modules, integration tests, and standalone
+        // binaries are not linked into the packaged library.
+        std::fs::write(native.join("src/oracle.rs"), "pub fn f() { web_view(u); }").unwrap();
+        std::fs::create_dir_all(native.join("tests")).unwrap();
+        std::fs::write(native.join("tests/oracle.rs"), "fn t() { web_view(u); }").unwrap();
+        std::fs::create_dir_all(native.join("src/bin")).unwrap();
+        std::fs::write(
+            native.join("src/bin/oracle.rs"),
+            "fn main() { web_view(u); }",
+        )
+        .unwrap();
+        assert_eq!(
+            case("#[cfg(feature = \"print-oracle\")]\npub mod oracle;\n"),
+            RustCodeUse::default()
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
