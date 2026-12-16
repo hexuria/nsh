@@ -295,10 +295,11 @@ pub(crate) fn clear_current() {
 }
 
 /// The app's own Rust code may make a web view: a source file under one
-/// of its crates' directories spells `WebView` or `web_view`. Its runner
-/// keeps `webview` then, as no bundle import tells about it (#2377).
+/// of its crates' directories spells `WebView` or `web_view`, unless
+/// `nsh.json` excludes `webview`. Its runner keeps `webview` then, as no
+/// bundle import tells about it (#2377).
 pub(crate) fn may_make_web_view(app: &RustApp) -> bool {
-    rust_code_use(app).web_view
+    !app.exclude_web_view && rust_code_use(app).web_view
 }
 
 /// What the app's own Rust code may use that no bundle import tells
@@ -505,6 +506,8 @@ pub(crate) struct RustApp {
     /// change: its workspace is one every app with the same nshm shares
     /// ([`shared_workspace`]), built once, optimized throughout.
     shared: bool,
+    /// `nsh.json` explicitly excluded `webview` (`"features": { "exclude": ["webview"] }`).
+    exclude_web_view: bool,
 }
 
 /// A crate of the app (`nsh.json` `"rust"`).
@@ -1297,11 +1300,19 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
     let nsh = Nsh::for_app(&[])?;
     let watched = watched(&[], nsh.source());
     // A TSX app packaged from flags alone has no `nsh.json`: the runtime's.
-    let minimums = match nsh_bundler::app_dir::read(&dir.join("nsh.json")) {
+    let (minimums, exclude_web_view) = match nsh_bundler::app_dir::read(&dir.join("nsh.json")) {
         Ok(text) => {
-            AppleMinimums::of(&serde_json::from_str(&text).context("nsh.json is not JSON")?)?
+            let parsed: serde_json::Value =
+                serde_json::from_str(&text).context("nsh.json is not JSON")?;
+            let exclude_web_view = parsed
+                .get("features")
+                .and_then(|v| {
+                    serde_json::from_value::<crate::native_features::FeaturesConfig>(v.clone()).ok()
+                })
+                .is_some_and(|f| f.is_excluded("webview"));
+            (AppleMinimums::of(&parsed)?, exclude_web_view)
         }
-        Err(_) => AppleMinimums::default(),
+        Err(_) => (AppleMinimums::default(), false),
     };
     let app = RustApp {
         workspace: dir.join(".nsh/rust"),
@@ -1316,6 +1327,7 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
         modules: Vec::new(),
         minimums,
         shared: false,
+        exclude_web_view,
     };
     app.write_workspace()?;
     Ok(app)
@@ -1422,6 +1434,12 @@ pub(crate) fn of(
     } else {
         None
     };
+    let exclude_web_view = config
+        .get("features")
+        .and_then(|v| {
+            serde_json::from_value::<crate::native_features::FeaturesConfig>(v.clone()).ok()
+        })
+        .is_some_and(|f| f.is_excluded("webview"));
     let app = RustApp {
         workspace,
         nsh,
@@ -1434,6 +1452,7 @@ pub(crate) fn of(
         modules: module_patches,
         minimums,
         shared,
+        exclude_web_view,
     };
     app.write_workspace()?;
     Ok(Some(app))
@@ -5550,6 +5569,7 @@ mod tests {
             modules: Vec::new(),
             minimums: crate::apple::AppleMinimums::default(),
             shared: false,
+            exclude_web_view: false,
         }
     }
 

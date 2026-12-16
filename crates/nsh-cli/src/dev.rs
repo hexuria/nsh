@@ -395,13 +395,17 @@ impl DevSession {
 
     /// Tells a Rust app's Linux development host whether the app may make
     /// a web view: by its bundle (`bundle`), or as `nsh.json` keeps
-    /// `webview` ([`crate::rust_app::set_dev_bundle_web_view`]).
+    /// `webview`, unless `nsh.json` excludes `webview`
+    /// ([`crate::rust_app::set_dev_bundle_web_view`]).
     fn note_web_view(&self, bundle: bool) {
-        let kept = || {
-            crate::package::read_config(&self.entry)
-                .is_ok_and(|c| c.features.iter().any(|f| f == "webview"))
-        };
-        crate::rust_app::set_dev_bundle_web_view(bundle || kept());
+        let config = crate::package::read_config(&self.entry).ok();
+        let excluded = config
+            .as_ref()
+            .is_some_and(|c| c.features.is_excluded("webview"));
+        let kept = config
+            .as_ref()
+            .is_some_and(|c| c.features.is_included("webview"));
+        crate::rust_app::set_dev_bundle_web_view(!excluded && (bundle || kept));
     }
 
     /// What the line of a good build says after its path.
