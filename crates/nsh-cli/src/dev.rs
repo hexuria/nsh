@@ -398,7 +398,13 @@ impl DevSession {
     /// `webview`, unless `nsh.json` excludes `webview`
     /// ([`crate::rust_app::set_dev_bundle_web_view`]).
     fn note_web_view(&self, bundle: bool) {
-        let config = crate::package::read_config(&self.entry).ok();
+        let config = match crate::package::read_config(&self.entry) {
+            Ok(config) => Some(config),
+            Err(err) => {
+                ui::warn(format!("{err:#}"));
+                None
+            }
+        };
         let excluded = config
             .as_ref()
             .is_some_and(|c| c.features.is_excluded("webview"));

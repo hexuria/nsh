@@ -60,6 +60,17 @@ impl FeaturesConfig {
         self.exclude.iter().any(|e| e == feature)
     }
 
+    /// Reads and validates `"features"` from a parsed `nsh.json` object.
+    pub(crate) fn from_manifest(config: &serde_json::Value) -> anyhow::Result<Self> {
+        let Some(value) = config.get("features") else {
+            return Ok(Self::default());
+        };
+        let features: Self = serde_json::from_value(value.clone())
+            .map_err(|e| anyhow::anyhow!("nsh.json `features`: {e}"))?;
+        features.check()?;
+        Ok(features)
+    }
+
     /// Validates `exclude` entries: unknown feature names, required features
     /// (`js`, `net`, `svg`), and features listed in both `include` and
     /// `exclude` are errors.
@@ -743,5 +754,35 @@ mod tests {
             err.contains("cannot be in both `include` and `exclude`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn from_manifest_propagates_parse_and_check_errors() {
+        // Missing "features" -> default.
+        let empty = FeaturesConfig::from_manifest(&serde_json::json!({})).unwrap();
+        assert_eq!(empty, FeaturesConfig::default());
+
+        // Valid exclude object.
+        let valid = FeaturesConfig::from_manifest(&serde_json::json!({
+            "features": { "exclude": ["webview"] }
+        }))
+        .unwrap();
+        assert!(valid.is_excluded("webview"));
+
+        // Invalid shape -> clear parse error.
+        let err = FeaturesConfig::from_manifest(&serde_json::json!({
+            "features": 42
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("nsh.json `features`"), "{err}");
+
+        // Typo in exclude -> clear validation error.
+        let err = FeaturesConfig::from_manifest(&serde_json::json!({
+            "features": { "exclude": ["webviews"] }
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown feature `webviews`"), "{err}");
     }
 }
