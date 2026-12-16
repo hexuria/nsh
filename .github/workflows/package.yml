@@ -189,8 +189,11 @@ jobs:
           cd "$RUNNER_TEMP/out"
           ls -la . Counter
           test -f Counter/Counter.exe
-          unzip -l Counter.zip | tee zip.txt
+          # Some Windows runner images ship Git Bash without unzip; Windows' built-in bsdtar reads zip/msix.
+          tar_cmd=/c/Windows/System32/tar.exe
+          [ -x "$tar_cmd" ] || tar_cmd=tar
+          "$tar_cmd" -tf Counter.zip | tee zip.txt
           grep -q 'Counter/Counter.exe' zip.txt
-          unzip -l Counter.msix | tee msix.txt
+          "$tar_cmd" -tf Counter.msix | tee msix.txt
           grep -q AppxManifest.xml msix.txt
           grep -q Counter.exe msix.txt
