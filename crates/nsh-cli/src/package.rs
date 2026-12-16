@@ -316,11 +316,11 @@ pub(crate) struct AppConfig {
     /// ([`activity_types`]), which the release runners read.
     #[serde(default)]
     pub(crate) handoff: bool,
-    /// Native features a package always includes (`"features": ["plot"]`),
-    /// which nothing in the bundle shows it uses: what its Rust code or a
-    /// computed import needs (`native_features`).
+    /// Native features a package keeps or excludes (`"features": ["plot"]`
+    /// or `"features": { "include": ["plot"], "exclude": ["webview"] }`,
+    /// `native_features`).
     #[serde(default)]
-    pub(crate) features: Vec<String>,
+    pub(crate) features: crate::native_features::FeaturesConfig,
     /// The file types the app opens (`"fileTypes"`: `[{ "name": "Video",
     /// "extensions": ["mp4"] }]`), which packages declare to the system;
     /// the app hears the files through `Application.on("openFiles", ...)`
@@ -1237,6 +1237,7 @@ pub(crate) fn read_config(entry: &Path) -> anyhow::Result<AppConfig> {
         .android
         .launch_screen
         .map(|screen| screen.relative_to(dir));
+    config.features.check()?;
     config.ios.check(ApplePlatform::Ios)?;
     config.macos.check()?;
     config.web.host = config.web.host.map(|host| dir.join(host));
@@ -5630,5 +5631,50 @@ mod tests {
             error.contains("macos.infoPlist.LSMinimumSystemVersion: \"13.0\" is below"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn read_config_supports_features_list_and_exclude_object() {
+        let dir = std::env::temp_dir().join(format!("nsh-features-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("App.tsx");
+        fs::write(&entry, "export default function App() {}").unwrap();
+
+        // Additive list form still works as before.
+        fs::write(dir.join("nsh.json"), r#"{"features": ["plot"]}"#).unwrap();
+        let cfg = read_config(&entry).unwrap();
+        assert_eq!(cfg.features.include, vec!["plot"]);
+        assert!(cfg.features.exclude.is_empty());
+
+        // Object form with exclude (and optional include) works.
+        fs::write(
+            dir.join("nsh.json"),
+            r#"{"features": {"include": ["plot"], "exclude": ["webview"]}}"#,
+        )
+        .unwrap();
+        let cfg = read_config(&entry).unwrap();
+        assert_eq!(cfg.features.include, vec!["plot"]);
+        assert_eq!(cfg.features.exclude, vec!["webview"]);
+
+        // Unknown feature name in exclude returns a clear error.
+        fs::write(
+            dir.join("nsh.json"),
+            r#"{"features": {"exclude": ["not-a-feature"]}}"#,
+        )
+        .unwrap();
+        let err = read_config(&entry).unwrap_err().to_string();
+        assert!(err.contains("unknown feature `not-a-feature`"), "{err}");
+
+        // Unknown key inside features object is reported as ignored, without dropping exclude.
+        let (parsed, ignored) =
+            parse_config(r#"{"features": {"exclude": ["webview"], "extra": true}}"#).unwrap();
+        assert_eq!(parsed.features.exclude, vec!["webview"]);
+        assert!(
+            ignored.iter().any(|m| m.contains("features.extra")),
+            "{ignored:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

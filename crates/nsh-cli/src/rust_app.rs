@@ -295,10 +295,11 @@ pub(crate) fn clear_current() {
 }
 
 /// The app's own Rust code may make a web view: a source file under one
-/// of its crates' directories spells `WebView` or `web_view`. Its runner
-/// keeps `webview` then, as no bundle import tells about it (#2377).
+/// of its crates' directories spells `WebView` or `web_view`, unless
+/// `nsh.json` excludes `webview`. Its runner keeps `webview` then, as no
+/// bundle import tells about it (#2377).
 pub(crate) fn may_make_web_view(app: &RustApp) -> bool {
-    rust_code_use(app).web_view
+    !app.exclude_web_view && rust_code_use(app).web_view
 }
 
 /// What the app's own Rust code may use that no bundle import tells
@@ -413,12 +414,20 @@ pub(crate) fn set_dev_bundle_web_view(may: bool) {
 }
 
 /// The cargo arguments that turn web views on in a Rust app's Linux
-/// development host: only when the app may make one, by its bundle
-/// ([`set_dev_bundle_web_view`]; not known: kept) or its own Rust code
-/// (`may`), as its package would (#2377), and this machine can build them
-/// (`can`, [`crate::runtime::linux_web_views`]). An app that makes none
-/// builds no WebKitGTK.
-fn dev_host_web_view(may: impl FnOnce() -> bool, can: impl FnOnce() -> bool) -> Vec<&'static str> {
+/// development host: only when `nsh.json` has not excluded `webview`, the
+/// app may make one by its bundle ([`set_dev_bundle_web_view`]; not known:
+/// kept) or its own Rust code (`may`), as its package would (#2377), and
+/// this machine can build them (`can`, [`crate::runtime::linux_web_views`]).
+/// An app that makes none or excludes `webview` builds no WebKitGTK.
+fn dev_host_web_view(
+    excluded: bool,
+    may: impl FnOnce() -> bool,
+    can: impl FnOnce() -> bool,
+) -> Vec<&'static str> {
+    if excluded {
+        DEV_HOST_WITHOUT_WEB_VIEW.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Vec::new();
+    }
     let bundle = *DEV_BUNDLE_WEB_VIEW
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -505,6 +514,8 @@ pub(crate) struct RustApp {
     /// change: its workspace is one every app with the same nshm shares
     /// ([`shared_workspace`]), built once, optimized throughout.
     shared: bool,
+    /// `nsh.json` explicitly excluded `webview` (`"features": { "exclude": ["webview"] }`).
+    exclude_web_view: bool,
 }
 
 /// A crate of the app (`nsh.json` `"rust"`).
@@ -1297,11 +1308,14 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
     let nsh = Nsh::for_app(&[])?;
     let watched = watched(&[], nsh.source());
     // A TSX app packaged from flags alone has no `nsh.json`: the runtime's.
-    let minimums = match nsh_bundler::app_dir::read(&dir.join("nsh.json")) {
+    let (minimums, exclude_web_view) = match nsh_bundler::app_dir::read(&dir.join("nsh.json")) {
         Ok(text) => {
-            AppleMinimums::of(&serde_json::from_str(&text).context("nsh.json is not JSON")?)?
+            let parsed: serde_json::Value =
+                serde_json::from_str(&text).context("nsh.json is not JSON")?;
+            let features = crate::native_features::FeaturesConfig::from_manifest(&parsed)?;
+            (AppleMinimums::of(&parsed)?, features.is_excluded("webview"))
         }
-        Err(_) => AppleMinimums::default(),
+        Err(_) => (AppleMinimums::default(), false),
     };
     let app = RustApp {
         workspace: dir.join(".nsh/rust"),
@@ -1316,6 +1330,7 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
         modules: Vec::new(),
         minimums,
         shared: false,
+        exclude_web_view,
     };
     app.write_workspace()?;
     Ok(app)
@@ -1422,6 +1437,8 @@ pub(crate) fn of(
     } else {
         None
     };
+    let exclude_web_view =
+        crate::native_features::FeaturesConfig::from_manifest(&config)?.is_excluded("webview");
     let app = RustApp {
         workspace,
         nsh,
@@ -1434,6 +1451,7 @@ pub(crate) fn of(
         modules: module_patches,
         minimums,
         shared,
+        exclude_web_view,
     };
     app.write_workspace()?;
     Ok(Some(app))
@@ -4158,6 +4176,7 @@ opt-level = \"s\"
         let mut trimmed: Vec<&str> = trimmed.iter().map(String::as_str).collect();
         if matches!(platform, Platform::Linux) && !runner {
             trimmed.extend(dev_host_web_view(
+                self.exclude_web_view,
                 || may_make_web_view(self),
                 || !cfg!(target_os = "linux") || crate::runtime::linux_web_views(),
             ));
@@ -5165,19 +5184,22 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let set = |v| *super::DEV_BUNDLE_WEB_VIEW.lock().unwrap() = v;
         let on = ["--features", "nsh-platform-linux/webview"];
-        // No development session built the bundle (`nsh test`): kept.
+        // No development session built the bundle (`nsh test`): kept unless excluded.
         set(None);
-        assert_eq!(super::dev_host_web_view(|| false, || true), on);
+        assert_eq!(super::dev_host_web_view(false, || false, || true), on);
+        // Excluded in nsh.json: left out even when DEV_BUNDLE_WEB_VIEW is None or bundle/Rust hits.
+        assert!(super::dev_host_web_view(true, || true, || true).is_empty());
         // A bundle that makes none, and Rust code that makes none: left out.
         set(Some(false));
-        assert!(super::dev_host_web_view(|| false, || true).is_empty());
+        assert!(super::dev_host_web_view(false, || false, || true).is_empty());
         // The app's Rust code may make one.
-        assert_eq!(super::dev_host_web_view(|| true, || true), on);
-        // The bundle makes one.
+        assert_eq!(super::dev_host_web_view(false, || true, || true), on);
+        // The bundle makes one, unless excluded.
         set(Some(true));
-        assert_eq!(super::dev_host_web_view(|| false, || true), on);
+        assert_eq!(super::dev_host_web_view(false, || false, || true), on);
+        assert!(super::dev_host_web_view(true, || true, || true).is_empty());
         // The machine cannot build them.
-        assert!(super::dev_host_web_view(|| true, || false).is_empty());
+        assert!(super::dev_host_web_view(false, || true, || false).is_empty());
         set(None);
     }
 
@@ -5550,6 +5572,7 @@ mod tests {
             modules: Vec::new(),
             minimums: crate::apple::AppleMinimums::default(),
             shared: false,
+            exclude_web_view: false,
         }
     }
 
