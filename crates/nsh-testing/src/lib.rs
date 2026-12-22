@@ -35,6 +35,7 @@ mod drag;
 #[cfg(feature = "js")]
 mod driver;
 mod failure;
+mod input;
 // An engine on a thread of its own: not in WebAssembly, where only the
 // agent's model runs (the web's page).
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +86,7 @@ pub use self::module::MobilePlatform;
 pub use self::{
     drag::DragOptions,
     failure::{SCREEN_TEXT_LIMIT, screen_texts},
+    input::InputEvent,
     root::{RootProps, WindowedRoot, WindowedRootWith, windowed_root, windowed_root_with},
     screen::{
         LayoutNode, LayoutScroll, LayoutText, MountedSpan, MountedView, Pick, Screen,

@@ -1156,6 +1156,60 @@ impl PasteContent {
     }
 }
 
+/// One event of an input batch ([`App::input`]): typed text, a keystroke
+/// or a paste, applied in array order.
+#[derive(Debug, Clone, JsObject)]
+pub struct InputStepEvent {
+    /// `"type"` types `text` key by key, `"key"` presses `key` once,
+    /// `"paste"` pastes as with the content on the clipboard.
+    #[prop(rename = "type")]
+    pub kind: String,
+    /// What a `"type"` types; a `"paste"`'s text too.
+    pub text: Option<String>,
+    /// The keystroke a `"key"` presses (`"Backspace"`, `"mod+a"`).
+    pub key: Option<String>,
+    /// A `"paste"`'s content as HTML, as a browser or an office suite
+    /// copies it.
+    pub html: Option<String>,
+    /// Paths of files whose bytes a `"paste"` carries (a screenshot: an
+    /// image file), each a `File` of `onPaste`, its type from its
+    /// extension.
+    pub files: Option<Vec<String>>,
+    /// `file:` URLs of local files a `"paste"` carries, as a file manager
+    /// copies them.
+    pub uris: Option<Vec<String>>,
+}
+
+impl InputStepEvent {
+    /// The batch event it is, or why it is none: an unknown `type` is
+    /// refused with its name.
+    fn into_event(self) -> Result<crate::input::InputEvent, String> {
+        use crate::input::InputEvent;
+        match self.kind.as_str() {
+            "type" => {
+                let text = self.text.ok_or("input: a `type` step needs its text")?;
+                Ok(InputEvent::Type(text))
+            }
+            "key" => {
+                let key = self.key.ok_or("input: a `key` step needs its key")?;
+                Ok(InputEvent::Key(key))
+            }
+            "paste" => {
+                let content = PasteContent {
+                    text: self.text,
+                    html: self.html,
+                    files: self.files,
+                    uris: self.uris,
+                };
+                Ok(InputEvent::Paste(Box::new(content.read()?)))
+            }
+            other => Err(format!(
+                "input: `{other}` is no input step type: `type`, `key` or `paste`"
+            )),
+        }
+    }
+}
+
 /// The MIME type of a file named `name`, by its extension.
 fn mime_of(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
@@ -2368,6 +2422,25 @@ impl App {
     ) -> Result<(), JsError> {
         let content = content.read().map_err(JsError::Error)?;
         step(&this, move |app| app.paste(&selector, &content)).await
+    }
+
+    /// Types, presses keys and pastes into the input `selector` names in
+    /// one call: the input takes the focus once, every event of `steps`
+    /// reaches the app in array order without letting it catch up between
+    /// them — a key or a paste lands while the app is still applying the
+    /// previous edit, the same way every time — and the call settles once
+    /// at the end. An unknown step `type` is refused with its name.
+    pub async fn input(
+        this: Instance<Self>,
+        selector: String,
+        steps: Vec<InputStepEvent>,
+    ) -> Result<(), JsError> {
+        let events = steps
+            .into_iter()
+            .map(InputStepEvent::into_event)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(JsError::Error)?;
+        step(&this, move |app| app.input(&selector, &events)).await
     }
 
     /// Chooses the open context menu's action labelled `label` (a

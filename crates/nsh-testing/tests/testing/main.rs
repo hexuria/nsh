@@ -745,4 +745,18 @@ fn input_targets_report_document_values_and_do_not_edit_covering_fields() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+#[test]
+fn an_input_batch_types_presses_and_pastes_in_order_and_settles_once() {
+    let run = TestRun {
+        ui_sets: vec![nsh_base::registry()],
+        compile: compiler(vec![nsh_base::registry()]),
+        ..test_run(None)
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testing/input-batch");
+    let results = run_file(&run, &dir.join("App.test.tsx"), &mut |_| {}).unwrap();
+    assert_eq!(results.len(), 6);
+    let failed: Vec<_> = results.iter().filter(|r| r.failure.is_some()).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 mod drag;
