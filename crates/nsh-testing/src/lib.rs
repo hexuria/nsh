@@ -53,9 +53,9 @@ mod run;
 #[cfg(feature = "js")]
 mod runner;
 mod screen;
+mod selector;
 #[cfg(feature = "agent")]
 pub mod snapshot;
-mod selector;
 mod storage;
 #[cfg(any(feature = "agent", feature = "js"))]
 mod style_protocol;
@@ -88,9 +88,7 @@ pub use self::{
     drag::DragOptions,
     failure::{SCREEN_TEXT_LIMIT, screen_texts},
     root::{RootProps, WindowedRoot, WindowedRootWith, windowed_root, windowed_root_with},
-    screen::{
-        LayoutNode, LayoutScroll, LayoutText, MountedSpan, MountedView, Pick, Screen,
-    },
+    screen::{LayoutNode, LayoutScroll, LayoutText, MountedSpan, MountedView, Pick, Screen},
     storage::MemoryStorage,
     touch::{TouchAction, TouchPointer},
 };
