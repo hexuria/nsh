@@ -6,6 +6,9 @@ name: GPUI
 # it (`nsh run --target gpui`).
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.12.0]
   # Pull requests run it on the GPUI workspace's own changes; a run every three
   # hours on main (when it moved) catches what changes to the crates it shares with the main workspace
   # break, and saves the dependencies' caches pull requests restore.
@@ -71,7 +74,7 @@ jobs:
     # on the self-hosted runners; forks' pull requests, the scheduled runs
     # (which save the dependencies' caches forks restore) and macOS run on
     # GitHub's runners (docs/dev/tooling.md "Runners").
-    runs-on: ${{ (github.event_name != 'schedule' && !(github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository)) && (matrix.os == 'ubuntu-24.04' && fromJSON('["public", "Linux", "X64"]') || matrix.os == 'windows-latest' && fromJSON('["public", "Windows", "X64"]')) || matrix.os }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
 
