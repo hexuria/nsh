@@ -2635,6 +2635,19 @@ fn followed(cx: *mut JsContext, name: &str, value: JsValue) -> bool {
         && node_ptr(cx, value).is_null()
 }
 
+/// Whether `value` (borrowed) may be the text of the input `node`. The user
+/// edits that text: what was set last is not what the input shows, so an
+/// unchanged `value` is set again (the core compares it with the edited
+/// text). Without it, an `onChange` that refuses an edit by writing the old
+/// text back would leave the refused text in the input.
+fn may_be_input_text(cx: *mut JsContext, node: JsValue, value: JsValue) -> bool {
+    // SAFETY: an inline check of a borrowed value; a live node's data.
+    unsafe {
+        let p = node_ptr(cx, node);
+        qjs::JS_IsString(value) && !p.is_null() && (*p).tag == Some(Tag::Input)
+    }
+}
+
 /// Sets the handler of `event` on node `p` to `value` (borrowed; not a
 /// function: none) and tells the core whether the node listens.
 fn set_event(
@@ -3009,11 +3022,12 @@ unsafe extern "C" fn bind_prop_run(
     // a function can be: no other needs the name read.
     // SAFETY: inline checks of live values.
     let same = unsafe { qjs::JS_IsStrictEqual(cx, prev, next) };
-    if same && !unsafe { qjs::JS_IsFunction(cx, next) } {
+    let input_text = same && may_be_input_text(cx, node, next);
+    if same && !input_text && !unsafe { qjs::JS_IsFunction(cx, next) } {
         return next;
     }
     let set = with_str(cx, name, |name| {
-        if same && !followed(cx, name, next) {
+        if same && !followed(cx, name, next) && !(input_text && name == "value") {
             Ok(())
         } else {
             set_prop(cx, node, name, next, prev)
@@ -3170,11 +3184,12 @@ unsafe fn spread_props(
             // An unchanged value is set again only when [`followed`], which
             // only a function can be: no other needs its name made.
             let same = qjs::JS_IsStrictEqual(cx, old, v);
-            let r = if same && !qjs::JS_IsFunction(cx, v) {
+            let input_text = same && may_be_input_text(cx, node, v);
+            let r = if same && !input_text && !qjs::JS_IsFunction(cx, v) {
                 Ok(())
             } else {
                 with_atom_str(cx, atom, |name| {
-                    if same && !followed(cx, name, v) {
+                    if same && !followed(cx, name, v) && !(input_text && name == "value") {
                         Ok(())
                     } else {
                         set_prop(cx, node, name, v, old)
@@ -9278,6 +9293,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tooltips(&host).len(), 3);
+    }
+
+    /// A handler that writes the refused text and then the old one back in
+    /// one batch sets an input's `value` again, bound or spread, though it is
+    /// the value set last: the user's edit is what the input shows. Another
+    /// element's unchanged `value` and an input's other props stay skipped.
+    #[test]
+    fn an_input_takes_its_old_value_back_after_a_refused_edit() {
+        let host = Host::new().unwrap();
+        let sent = |host: &Host| {
+            let mut ops = Vec::new();
+            ops.extend(host.take_ops().ops);
+            ops.into_iter()
+                .filter_map(|o| match o {
+                    Op::SetProp {
+                        prop: nsh_core::Prop::Value(value),
+                        ..
+                    } => Some(value),
+                    Op::SetProp {
+                        prop: nsh_core::Prop::TestId(id),
+                        ..
+                    } => Some(format!("{id:?}")),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        host.eval_source(
+            r#"
+            import { batch, signal } from "nsh";
+            import { bindProp, element, spread } from "nsh:rt";
+            const text = signal("12");
+            const id = () => (text(), "same");
+            const bound = element("input");
+            bindProp(bound, "value", () => text());
+            bindProp(bound, "testID", id);
+            spread(element("input"), { get value() { return text(); }, get testID() { return id(); } });
+            globalThis.refuse = () => batch(() => { text.set("12x"); text.set("12"); });
+            "#,
+        )
+        .unwrap();
+        sent(&host);
+        host.eval_source("refuse();").unwrap();
+        assert_eq!(sent(&host), ["12", "12"]);
     }
 
     /// Platform props clear the keys gone first, then set every key there,
