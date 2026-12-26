@@ -47,6 +47,8 @@ pub mod proxy;
 pub mod receiver;
 mod selectable_view;
 mod shader;
+#[cfg(feature = "dev")]
+mod surface;
 mod svg;
 mod text;
 #[cfg(feature = "updater")]
@@ -72,6 +74,8 @@ pub use nsh_engine::{
     Locale,
 };
 pub use presenting::{native_view, presenting_activity};
+#[cfg(feature = "dev")]
+pub use surface::AndroidSurface;
 pub use view::{AppView, SurfaceOptions};
 
 /// The UI sets apps import ([`set_ui_sets`]; by default `nsh/base`).
