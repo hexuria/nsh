@@ -78,7 +78,9 @@ pub(crate) fn keeps_shader(
         return app.windows_runner_links_shaders();
     }
     let rust = app.map(crate::rust_app::rust_code_use).unwrap_or_default();
-    crate::native_features::choose(built.native_use.as_ref(), &config.features, rust)
+    config
+        .features
+        .choose(built.native_use.as_ref(), rust)
         .into_iter()
         .any(|c| c.feature == "shader" && c.keep)
 }
@@ -164,9 +166,8 @@ pub(crate) fn package(
         && let Some(uses) = built.native_use.as_ref()
         && let Some(kit) = crate::runner_link::kit_for(&runner)
     {
-        let gates = crate::native_features::part_gates(
+        let gates = config.features.part_gates(
             Some(uses),
-            &config.features,
             Default::default(),
             crate::package::PackageTarget::Windows,
         );

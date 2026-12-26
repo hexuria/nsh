@@ -2,7 +2,164 @@
 //! worked out from what its bundle imports ([`linked_gates`]): `nsh
 //! package` builds an app's own runner with them (#1878).
 
+use serde::Deserialize;
+
 use crate::{package::PackageTarget, web::linked_gates};
+
+/// The native runner features `nsh.json` names (`"features"`): a list of
+/// those the app keeps (`["plot"]`), or an object that also names those it
+/// leaves out (`{ "include": ["plot"], "exclude": ["webview"] }`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FeaturesConfig {
+    /// Kept, even when nothing in the bundle shows the app uses them.
+    pub include: Vec<String>,
+    /// Left out, even when the bundle or the app's Rust code may use them.
+    pub exclude: Vec<String>,
+}
+
+/// The optional features no gate or module tells about, which [`choose`]
+/// keeps by what the app makes.
+const BY_USE: &[&str] = &["webview", "sound", "media"];
+
+/// Every feature [`FeaturesConfig::exclude`] may name: those of [`choose`]
+/// but [`ALWAYS`].
+fn optional_features() -> impl Iterator<Item = &'static str> {
+    BY_GATE
+        .iter()
+        .map(|(feature, _)| *feature)
+        .chain(BY_MODULE.iter().map(|(feature, _)| *feature))
+        .chain(BY_USE.iter().copied())
+}
+
+impl FeaturesConfig {
+    /// Whether the app keeps `feature`.
+    pub(crate) fn is_included(&self, feature: &str) -> bool {
+        self.include.iter().any(|f| f == feature)
+    }
+
+    /// Whether the app leaves `feature` out.
+    pub(crate) fn is_excluded(&self, feature: &str) -> bool {
+        self.exclude.iter().any(|f| f == feature)
+    }
+
+    /// An excluded feature must be an optional one, and not be kept too.
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        for feature in &self.exclude {
+            if ALWAYS.iter().any(|(f, _)| f == feature) {
+                anyhow::bail!(
+                    "nsh.json `features.exclude`: `{feature}` is required and cannot be excluded"
+                );
+            }
+            if !optional_features().any(|f| f == feature) {
+                let known: Vec<_> = optional_features().collect();
+                anyhow::bail!(
+                    "nsh.json `features.exclude`: unknown feature `{feature}` (known optional features: {})",
+                    known.join(", ")
+                );
+            }
+            if self.is_included(feature) {
+                anyhow::bail!(
+                    "nsh.json `features`: `{feature}` cannot be in both `include` and `exclude`"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// [`choose`] with what the app keeps, less what it leaves out.
+    pub(crate) fn choose(
+        &self,
+        uses: Option<&nsh_bundler::NativeUse>,
+        rust: RustCodeUse,
+    ) -> Vec<Choice> {
+        let mut choices = choose(uses, &self.include, rust);
+        for choice in &mut choices {
+            if self.is_excluded(choice.feature) {
+                choice.keep = false;
+                choice.why = "excluded by nsh.json".into();
+            }
+        }
+        choices
+    }
+
+    /// [`part_gates`] with what the app keeps, less the gates of the parts
+    /// it leaves out.
+    pub(crate) fn part_gates(
+        &self,
+        uses: Option<&nsh_bundler::NativeUse>,
+        rust: RustCodeUse,
+        target: PackageTarget,
+    ) -> Vec<String> {
+        let mut gates = part_gates(uses, &self.include, rust, target);
+        for (feature, need) in BY_GATE {
+            if PART_FEATURES.contains(feature) && self.is_excluded(feature) {
+                gates.retain(|g| !need.contains(&g.as_str()));
+            }
+        }
+        gates
+    }
+}
+
+impl<'de> Deserialize<'de> for FeaturesConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FeaturesConfig;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of feature names or an object with `include`/`exclude`")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut include = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    include.push(item);
+                }
+                Ok(FeaturesConfig {
+                    include,
+                    exclude: Vec::new(),
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut include = None;
+                let mut exclude = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "include" => {
+                            if include.is_some() {
+                                return Err(serde::de::Error::duplicate_field("include"));
+                            }
+                            include = Some(map.next_value()?);
+                        }
+                        "exclude" => {
+                            if exclude.is_some() {
+                                return Err(serde::de::Error::duplicate_field("exclude"));
+                            }
+                            exclude = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(FeaturesConfig {
+                    include: include.unwrap_or_default(),
+                    exclude: exclude.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
 
 /// A runner feature and why it is kept or left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +240,7 @@ pub(crate) struct RustCodeUse {
 /// analyzed, keep everything), plus `keep`, features the app names
 /// itself (dynamic access, or what its own Rust code needs), and those
 /// `rust`, the app's own Rust code, may need.
-pub(crate) fn choose(
+fn choose(
     uses: Option<&nsh_bundler::NativeUse>,
     keep: &[String],
     rust: RustCodeUse,
@@ -318,7 +475,7 @@ const UPDATE_PROMPT_GATE: &str = "nsh_part_text_view";
 /// features [`choose`] keeps, and on the desktops the update prompt's
 /// ([`UPDATE_PROMPT_GATE`]) when the bundle may call `promptForUpdate` or
 /// the app's Rust code `prompt_for_update`.
-pub(crate) fn part_gates(
+fn part_gates(
     uses: Option<&nsh_bundler::NativeUse>,
     keep: &[String],
     rust: RustCodeUse,
@@ -367,6 +524,68 @@ mod tests {
             s == "nsh" || s.starts_with("nsh/") || s == "websocket"
         });
         uses
+    }
+
+    fn excluding(features: &[&str]) -> FeaturesConfig {
+        FeaturesConfig {
+            exclude: features.iter().map(|f| (*f).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_excluded_feature_is_left_out_whatever_uses_it() {
+        let config = excluding(&["webview", "editor", "websocket"]);
+        config.check().unwrap();
+        let uses = bundle(
+            "import { Editor } from 'nsh/base'; import { connect } from 'websocket'; \
+             element('webview', {}); Editor; connect;",
+        );
+        for uses in [None, Some(&uses)] {
+            let choices = config.choose(uses, web_view());
+            for feature in ["webview", "editor", "websocket"] {
+                let choice = choices.iter().find(|c| c.feature == feature).unwrap();
+                assert!(!choice.keep, "{choice:?}");
+                assert_eq!(choice.why, "excluded by nsh.json");
+            }
+            // The part's gates go with it.
+            let gates = config.part_gates(uses, web_view(), PackageTarget::Macos);
+            assert!(!gates.iter().any(|g| g == "nsh_part_editor"), "{gates:?}");
+        }
+        // What it does not name stays as the app uses it.
+        let k = config.choose(Some(&uses), RustCodeUse::default());
+        assert!(
+            k.iter().any(|c| c.feature == "highlight" && c.keep),
+            "{k:?}"
+        );
+    }
+
+    #[test]
+    fn only_optional_features_not_kept_can_be_excluded() {
+        for feature in optional_features() {
+            excluding(&[feature]).check().unwrap();
+        }
+        for (feature, _) in ALWAYS {
+            let error = excluding(&[feature]).check().unwrap_err().to_string();
+            assert!(error.contains("cannot be excluded"), "{error}");
+        }
+        let error = excluding(&["webviews"]).check().unwrap_err().to_string();
+        assert!(error.contains("unknown feature `webviews`"), "{error}");
+        let mut both = excluding(&["plot"]);
+        both.include.push("plot".into());
+        let error = both.check().unwrap_err().to_string();
+        assert!(error.contains("both"), "{error}");
+    }
+
+    /// Every optional feature is one [`choose`] decides on.
+    #[test]
+    fn the_optional_features_are_those_chosen() {
+        let chosen: Vec<_> = choose(None, &[], RustCodeUse::default())
+            .iter()
+            .map(|c| c.feature)
+            .filter(|f| !ALWAYS.iter().any(|(a, _)| a == f))
+            .collect();
+        assert_eq!(chosen, optional_features().collect::<Vec<_>>());
     }
 
     fn web_view() -> RustCodeUse {

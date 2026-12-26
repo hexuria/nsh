@@ -860,7 +860,7 @@ fn run_rust_app(
             result
         }
         Target::Web => {
-            crate::rust_app::set_rust_kept_features(config.features.clone());
+            crate::rust_app::set_rust_kept_features(config.features.include.clone());
             crate::runtime::web(crate::runtime::WebKind::Dev, true)?.context("no web runtime")?;
             let session = DevSession::start(&entry, listen, false, None, None)?;
             session.print_web_url();

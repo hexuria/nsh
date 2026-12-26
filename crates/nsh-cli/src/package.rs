@@ -349,9 +349,11 @@ pub(crate) struct AppConfig {
     pub(crate) handoff: bool,
     /// Native features a package always includes (`"features": ["plot"]`),
     /// which nothing in the bundle shows it uses: what its Rust code or a
-    /// computed import needs (`native_features`).
+    /// computed import needs; or an object that also names those it leaves
+    /// out (`{ "include": ["plot"], "exclude": ["webview"] }`,
+    /// `native_features`).
     #[serde(default)]
-    pub(crate) features: Vec<String>,
+    pub(crate) features: crate::native_features::FeaturesConfig,
     /// The file types the app opens (`"fileTypes"`: `[{ "name": "Video",
     /// "extensions": ["mp4"] }]`), which packages declare to the system;
     /// the app hears the files through `Application.on("openFiles", ...)`
@@ -1841,6 +1843,7 @@ pub(crate) fn read_config(entry: &Path) -> anyhow::Result<AppConfig> {
         &mut config.macos.info_plist_strings,
         &config.localized_names,
     );
+    config.features.check()?;
     config.ios.check(ApplePlatform::Ios)?;
     config.macos.check()?;
     config.web.host = config.web.host.map(|host| dir.join(host));
@@ -2555,7 +2558,7 @@ pub(crate) fn package(mut options: PackageOptions<'_>) -> anyhow::Result<()> {
     let mut built = if crate::rust_app::is_root(&entry) {
         // Its runner keeps what its code spells and what `nsh.json` keeps
         // (`rust_app::rust_runner_features`).
-        crate::rust_app::set_rust_kept_features(config.features.clone());
+        crate::rust_app::set_rust_kept_features(config.features.include.clone());
         crate::build::rust_root()
     } else {
         let split = matches!(options.target, PackageTarget::Web);
@@ -2597,14 +2600,15 @@ pub(crate) fn package(mut options: PackageOptions<'_>) -> anyhow::Result<()> {
     if !crate::rust_app::is_root(&entry)
         && let Some(uses) = built.native_use.as_ref()
     {
-        crate::rust_app::set_runner_parts(&crate::native_features::part_gates(
-            Some(uses),
-            &config.features,
-            crate::rust_app::current()
-                .map(|app| crate::rust_app::rust_code_use(&app))
-                .unwrap_or_default(),
-            options.target,
-        ));
+        crate::rust_app::set_runner_parts(
+            &config.features.part_gates(
+                Some(uses),
+                crate::rust_app::current()
+                    .map(|app| crate::rust_app::rust_code_use(&app))
+                    .unwrap_or_default(),
+                options.target,
+            ),
+        );
         if let Some(app) = crate::rust_app::current() {
             app.write_release_runners()?;
         }
@@ -2618,9 +2622,8 @@ pub(crate) fn package(mut options: PackageOptions<'_>) -> anyhow::Result<()> {
         && (has_crates || trimmed_runner(&entry, options.target))
     {
         own_runner = !has_crates;
-        let choices = crate::native_features::choose(
+        let choices = config.features.choose(
             built.native_use.as_ref(),
-            &config.features,
             crate::rust_app::current()
                 .map(|app| crate::rust_app::rust_code_use(&app))
                 .unwrap_or_default(),
@@ -3114,12 +3117,10 @@ fn package_linux(
         && let Some(uses) = built.native_use.as_ref()
         && let Some(kit) = crate::runner_link::kit_for(&runner)
     {
-        let gates = crate::native_features::part_gates(
-            Some(uses),
-            &config.features,
-            Default::default(),
-            PackageTarget::Linux,
-        );
+        let gates =
+            config
+                .features
+                .part_gates(Some(uses), Default::default(), PackageTarget::Linux);
         if let Err(e) = crate::runner_link::ensure_linker(crate::runner_link::Os::Linux, &kit) {
             ui::warn(format!("could not add the runner's linker: {e:#}"));
         }
@@ -3932,12 +3933,9 @@ fn link_macos_runner(
     }
     let uses = built.native_use.as_ref()?;
     let kit = crate::runner_link::kit_for(&runner.path)?;
-    let gates = crate::native_features::part_gates(
-        Some(uses),
-        &config.features,
-        Default::default(),
-        PackageTarget::Macos,
-    );
+    let gates = config
+        .features
+        .part_gates(Some(uses), Default::default(), PackageTarget::Macos);
     if let Err(e) = crate::runner_link::ensure_linker(Os::Macos, &kit) {
         ui::warn(format!("could not add the runner's linker: {e:#}"));
     }
@@ -8040,5 +8038,50 @@ mod tests {
             error.contains("macos.infoPlist.LSMinimumSystemVersion: \"13.0\" is below"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn read_config_supports_features_list_and_exclude_object() {
+        let dir = std::env::temp_dir().join(format!("nsh-features-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("App.tsx");
+        fs::write(&entry, "export default function App() {}").unwrap();
+
+        // Additive list form still works as before.
+        fs::write(dir.join("nsh.json"), r#"{"features": ["plot"]}"#).unwrap();
+        let cfg = read_config(&entry).unwrap();
+        assert_eq!(cfg.features.include, vec!["plot"]);
+        assert!(cfg.features.exclude.is_empty());
+
+        // Object form with exclude (and optional include) works.
+        fs::write(
+            dir.join("nsh.json"),
+            r#"{"features": {"include": ["plot"], "exclude": ["webview"]}}"#,
+        )
+        .unwrap();
+        let cfg = read_config(&entry).unwrap();
+        assert_eq!(cfg.features.include, vec!["plot"]);
+        assert_eq!(cfg.features.exclude, vec!["webview"]);
+
+        // Unknown feature name in exclude returns a clear error.
+        fs::write(
+            dir.join("nsh.json"),
+            r#"{"features": {"exclude": ["not-a-feature"]}}"#,
+        )
+        .unwrap();
+        let err = read_config(&entry).unwrap_err().to_string();
+        assert!(err.contains("unknown feature `not-a-feature`"), "{err}");
+
+        // Unknown key inside features object is reported as ignored, without dropping exclude.
+        let (parsed, ignored) =
+            parse_config(r#"{"features": {"exclude": ["webview"], "extra": true}}"#).unwrap();
+        assert_eq!(parsed.features.exclude, vec!["webview"]);
+        assert!(
+            ignored.iter().any(|m| m.contains("features.extra")),
+            "{ignored:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

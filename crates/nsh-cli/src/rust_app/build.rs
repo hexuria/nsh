@@ -390,7 +390,7 @@ impl RustApp {
             Vec::new()
         };
         let mut trimmed: Vec<&str> = trimmed.iter().map(String::as_str).collect();
-        if matches!(platform, Platform::Linux) && !runner {
+        if matches!(platform, Platform::Linux) && !runner && !excludes_web_view(self) {
             trimmed.extend(dev_host_web_view(
                 || may_make_web_view(self),
                 || !cfg!(target_os = "linux") || crate::runtime::linux_web_views(),
