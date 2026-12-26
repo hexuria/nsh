@@ -3094,7 +3094,7 @@ pub(crate) fn roots(surface: &Surface) -> Vec<NshView> {
 }
 
 /// The root `window` shows, if it is one of the surface's windows.
-pub(crate) fn root_in(surface: &Surface, window: &NSWindow) -> Option<NshView> {
+pub fn root_in(surface: &Surface, window: &NSWindow) -> Option<NshView> {
     // An overlay's panel is in its window's ([`crate::popup`]).
     let window = &*crate::popup::key_window(objc2::Message::retain(window));
     if surface.root.ns().window().as_deref() == Some(window) {

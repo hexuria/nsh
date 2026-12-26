@@ -351,8 +351,28 @@ pub(crate) type ErrorHandler = Box<dyn Fn(&str)>;
 type PerfToggle = Box<dyn Fn(bool)>;
 type PerfMode = Box<dyn Fn(nsh_core::FpsMode)>;
 
+/// A surface opened by a development host, as its key.
+///
+/// The handle is `Copy` and may cross threads; resolving it is possible
+/// only on the host's main thread.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceHandle(u64);
+
+#[cfg(feature = "dev")]
+impl SurfaceHandle {
+    pub(crate) fn new(key: u64) -> Self {
+        SurfaceHandle(key)
+    }
+
+    /// The surface's key.
+    pub fn key(self) -> u64 {
+        self.0
+    }
+}
+
 /// One engine and its views.
-pub(crate) struct Surface {
+pub struct Surface {
     key: u64,
     pub(crate) mtm: MainThreadMarker,
     /// The root view (node [`ROOT_ID`]): the surface's view.
@@ -469,6 +489,10 @@ pub(crate) struct Surface {
     /// ([`Surface::clock`]).
     #[cfg(feature = "dev")]
     held_by: Cell<f64>,
+    /// What a development tool attached when the surface opened; dropping
+    /// the surface drops it.
+    #[cfg(feature = "dev")]
+    attachment: RefCell<Option<nsh_testing::agent::SurfaceAttachment>>,
     /// The display link, once something wanted frames, and the root it
     /// was made from (it is made again from another window's:
     /// [`Surface::follow_windows`]).
@@ -673,6 +697,8 @@ impl Surface {
             testing: Cell::new(false),
             #[cfg(feature = "dev")]
             held_by: Cell::new(0.0),
+            #[cfg(feature = "dev")]
+            attachment: RefCell::default(),
             link: RefCell::new(None),
             link_rate: Cell::new(None),
             link_screen_max: Cell::new(0.0),
@@ -739,6 +765,15 @@ impl Surface {
         });
         crate::keyboard::install(&surface);
         crate::input::install(&surface);
+        #[cfg(feature = "dev")]
+        {
+            let handle = SurfaceHandle::new(surface.key());
+            if let Some(attachment) =
+                nsh_testing::agent::surface_opened(&nsh_testing::agent::OpenedSurface::new(&handle))
+            {
+                *surface.attachment.borrow_mut() = Some(attachment);
+            }
+        }
         surface
     }
 
@@ -753,12 +788,12 @@ impl Surface {
     }
 
     /// The surface's key ([`Surface::with_key`]).
-    pub(crate) fn key(&self) -> u64 {
+    pub fn key(&self) -> u64 {
         self.key
     }
 
     /// The surface with `key`, for callbacks that must be `Send`.
-    pub(crate) fn with_key(key: u64) -> Option<Rc<Surface>> {
+    pub fn with_key(key: u64) -> Option<Rc<Surface>> {
         find(key)
     }
 
@@ -770,6 +805,24 @@ impl Surface {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         scrolls.insert(id, offset.unwrap_or((f32::NAN, f32::NAN)));
+    }
+
+    /// The root view (node [`ROOT_ID`]).
+    pub fn root(&self) -> NshView {
+        self.root.clone()
+    }
+
+    /// Calls `f` with the model a development tool attached, when it did.
+    #[cfg(feature = "dev")]
+    fn with_attached_model(&self, f: impl FnOnce(&nsh_testing::agent::Model)) {
+        if let Some(model) = self
+            .attachment
+            .borrow()
+            .as_ref()
+            .and_then(|attachment| attachment.model.as_ref())
+        {
+            f(model);
+        }
     }
 
     /// Starts `config`'s app, replacing what ran.
@@ -875,6 +928,8 @@ impl Surface {
 
     /// Stops the app and removes its views.
     pub(crate) fn stop(&self) {
+        #[cfg(feature = "dev")]
+        self.with_attached_model(nsh_testing::agent::Model::reset);
         // The confirmation and policy belong to the engine being replaced,
         // not its successor. Approval takes the request before stopping.
         crate::app::set_quit_request_options(self.key, Default::default());
@@ -947,6 +1002,18 @@ impl Surface {
         if let Some(outbox) = self.outbox.borrow().clone() {
             self.control(|c| c.flush(move |_| outbox.send(Message::RevealCaret(id, count))));
         }
+    }
+
+    /// Fires key binding `id` as a `KeyCommand` on the root, as the keymap
+    /// reports one it matched: an exact binding fires even when its chord
+    /// equals another's (the development surface).
+    #[cfg(feature = "dev")]
+    pub fn key_command(&self, id: u32) {
+        self.event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            EventPayload::Value(nsh_core::PayloadValue::Number(f64::from(id))),
+        );
     }
 
     /// Shows fatal app errors with `f` (development hosts).
@@ -1211,6 +1278,8 @@ impl Surface {
             Message::Error(message) => {
                 log::error!("{message}");
                 #[cfg(feature = "dev")]
+                self.with_attached_model(|model| model.error(message.to_string()));
+                #[cfg(feature = "dev")]
                 if let Some(model) = &*self.test_model.borrow() {
                     model.error(message.to_string());
                 }
@@ -1218,7 +1287,11 @@ impl Surface {
                     f(&message);
                 }
             }
-            Message::Frame => self.js_frame.set(true),
+            Message::Frame => {
+                #[cfg(feature = "dev")]
+                self.with_attached_model(nsh_testing::agent::Model::frame);
+                self.js_frame.set(true);
+            }
             Message::HotUpdateFailed => {
                 if let Some(f) = &*self.on_hot_update_failed.borrow() {
                     f();
@@ -1333,6 +1406,8 @@ impl Surface {
         }
         // Before a window shows: AppKit may resize it as it does, and the
         // batches of its new layout apply then ([`Surface::await_layout`]).
+        #[cfg(feature = "dev")]
+        self.with_attached_model(|model| model.apply(batch));
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.borrow() {
             model.apply(batch);
@@ -1659,12 +1734,21 @@ impl Surface {
     /// Whether the display link should run (animations, frame callbacks,
     /// a JS frame request): while it does, a bounds commit mid-scroll
     /// lands on a live frame.
-    pub(crate) fn wants_frames(&self) -> bool {
+    pub fn wants_frames(&self) -> bool {
         self.js_frame.get()
             || !self.queued.borrow().is_empty()
             || self.anim_wants_frames()
             || !self.frame_callbacks.borrow().is_empty()
             || self.size_waiting()
+    }
+
+    /// Whether a batch from the engine is waiting to reach the main thread.
+    #[cfg(feature = "dev")]
+    pub fn input_pending(&self) -> bool {
+        self.outbox
+            .borrow()
+            .as_ref()
+            .is_some_and(|outbox| outbox.pending.load(Ordering::Acquire))
     }
 
     /// Runs the display link while animations run or JS wants a frame (or

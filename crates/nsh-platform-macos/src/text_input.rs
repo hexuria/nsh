@@ -397,7 +397,7 @@ enum InsertionScroll {
 }
 
 /// The native side of an input view ([`crate::view::ViewState::input`]).
-pub(crate) struct InputState {
+pub struct InputState {
     editor: RefCell<Editor>,
     /// Retains a manager when available for cleanup after editor detachment.
     undo_manager: RefCell<Option<Retained<NSUndoManager>>>,
@@ -3048,7 +3048,7 @@ pub(crate) fn taken_out(window: &objc2_app_kit::NSWindow) -> Option<NshView> {
 
 /// The input that has the keyboard focus, if one of the app's has it.
 #[cfg(feature = "dev")]
-pub(crate) fn test_focused(window: &objc2_app_kit::NSWindow) -> Option<nsh_core::NodeId> {
+pub fn test_focused(window: &objc2_app_kit::NSWindow) -> Option<nsh_core::NodeId> {
     with_focused(window, |_, cx| cx.get().map(|(_, view, _)| view.id()))
         .ok()
         .flatten()
@@ -4411,6 +4411,20 @@ fn current_context() -> Option<Retained<CGContext>> {
 }
 
 impl InputState {
+    /// How many characters a secure input holds; `None` when it shows
+    /// its text.
+    pub fn masked_len(&self) -> Option<usize> {
+        self.config
+            .borrow()
+            .secure
+            .then(|| self.editor.borrow().text().chars().count())
+    }
+
+    /// The input's plain text.
+    pub fn plain_text(&self) -> String {
+        self.editor.borrow().text()
+    }
+
     fn clear_undo(&self, editor: &Editor) {
         let fallback = self.undo_manager.borrow().clone();
         if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
@@ -6348,6 +6362,13 @@ pub(crate) fn pad_contains(view: &NSView, point: NSPoint) -> bool {
     true
 }
 
+/// Whether `hit` is `input`'s pad or inside it. A lifted pad is hosted
+/// outside the input's own view, so such a hit is not a descendant of
+/// that view even though the input owns it.
+pub fn pad_owns(input: &InputState, hit: &NSView) -> bool {
+    hit.isDescendantOf(&input.pad)
+}
+
 /// The 2D transform from `view`'s content space to `host`'s: frames,
 /// transforms and the scroll offsets and zooms of the containers between
 /// them, composed as a row-vector projective matrix (`[x y 1] · m`).
@@ -6652,7 +6673,7 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
 
 /// `focus()`. A field a modal covers does not take it: what the user types
 /// would go into a field they cannot see or press.
-pub(crate) fn focus(view: &NshView) {
+pub fn focus(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input
         && !input.covered()
@@ -6989,7 +7010,7 @@ pub(crate) fn needs_live_bounds(surface: &Surface, view: &NshView) -> bool {
 }
 
 /// Whether an input under `root` has its window's keyboard focus.
-pub(crate) fn editing_in(root: &NshView) -> bool {
+pub fn editing_in(root: &NshView) -> bool {
     edited_in(root).is_some()
 }
 
