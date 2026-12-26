@@ -172,6 +172,8 @@ mod screenshot_images;
 mod scroll_hover;
 #[cfg(all(target_os = "macos", feature = "dev"))]
 mod scroll_indicator_hold;
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod secure_focus;
 #[cfg(target_os = "macos")]
 mod scroll_indicator_layout;
 #[cfg(target_os = "macos")]
@@ -440,6 +442,9 @@ fn main() {
                 fps_collapse::run();
             } else if std::env::var_os("NSH_SCALED_INPUT_CHECK_ONLY").is_some() {
                 scaled_input::run();
+            } else if std::env::var_os("NSH_SECURE_FOCUS_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                secure_focus::run();
             } else if std::env::var_os("NSH_SHAKE_INPUT_CHECK_ONLY").is_some() {
                 shake_input::run();
             } else if std::env::var_os("NSH_PAN_INPUT_CHECK_ONLY").is_some() {
