@@ -67,12 +67,22 @@ struct MainThreadSink {
     header: HeaderHeights,
     #[cfg(feature = "dev")]
     test_model: TestModel,
+    #[cfg(feature = "dev")]
+    observer_model: TestModel,
 }
 
 impl MountSink for MainThreadSink {
     fn submit(&self, batch: MountBatch) {
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.lock().unwrap_or_else(|e| e.into_inner()) {
+            model.apply(&batch);
+        }
+        #[cfg(feature = "dev")]
+        if let Some(model) = &*self
+            .observer_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
             model.apply(&batch);
         }
         let mounter = self.mounter.clone();
@@ -133,6 +143,14 @@ impl MountSink for MainThreadSink {
     fn report_error(&self, message: &str) {
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.lock().unwrap_or_else(|e| e.into_inner()) {
+            model.error(message);
+        }
+        #[cfg(feature = "dev")]
+        if let Some(model) = &*self
+            .observer_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
             model.error(message);
         }
         let on_error = self.on_error.clone();
@@ -223,6 +241,8 @@ pub(crate) struct RootViewIvars {
     content_culling: Cell<bool>,
     #[cfg(feature = "dev")]
     test_model: TestModel,
+    #[cfg(feature = "dev")]
+    observer_model: TestModel,
 }
 
 define_class!(
@@ -478,6 +498,8 @@ impl RootView {
             content_culling: Cell::new(content_culling),
             #[cfg(feature = "dev")]
             test_model: TestModel::default(),
+            #[cfg(feature = "dev")]
+            observer_model: TestModel::default(),
         });
         // SAFETY: UIView's designated initializer.
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -1270,6 +1292,8 @@ impl RootView {
             standalone: crate::app::RootController::for_surface(self).is_some(),
             #[cfg(feature = "dev")]
             test_model: self.ivars().test_model.clone(),
+            #[cfg(feature = "dev")]
+            observer_model: self.ivars().observer_model.clone(),
         };
         // The embedding app's theme overrides are in the first frame, and
         // the links that came before are the app's address when its code
@@ -1301,6 +1325,15 @@ impl RootView {
         if let Some(model) = &*self
             .ivars()
             .test_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            model.engine_started(engine.control());
+        }
+        #[cfg(feature = "dev")]
+        if let Some(model) = &*self
+            .ivars()
+            .observer_model
             .lock()
             .unwrap_or_else(|e| e.into_inner())
         {
@@ -1584,6 +1617,16 @@ impl Surface {
             .view
             .ivars()
             .test_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = model;
+    }
+
+    #[cfg(feature = "dev")]
+    pub(crate) fn set_observer_model(&self, model: Option<Arc<nsh_testing::agent::Model>>) {
+        *self
+            .view
+            .ivars()
+            .observer_model
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = model;
     }
