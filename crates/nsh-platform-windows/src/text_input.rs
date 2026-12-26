@@ -4701,6 +4701,71 @@ pub(crate) fn context_menu(
     );
 }
 
+/// The edit menu of the focused input, as its context menu shows it.
+#[cfg(feature = "dev")]
+pub(crate) fn edit_menu_state(surface: &Surface) -> Option<crate::surface::DevEditMenu> {
+    let view = focused(surface)?;
+    let input = input_of(&view)?;
+    let (start, end) = input.selection();
+    let secure = input.config.borrow().secure;
+    let items = context_menu_items(surface, &view, &input)
+        .into_iter()
+        .filter_map(|item| match item {
+            crate::chrome::LocalItem::Item { role, enabled, .. } => {
+                Some(crate::surface::DevEditMenuItem { role, enabled })
+            }
+            _ => None,
+        })
+        .collect();
+    Some(crate::surface::DevEditMenu {
+        input: Some(view.id()),
+        selection: start != end,
+        secure,
+        items,
+    })
+}
+
+/// Carries out the enabled edit menu item with `role` (`None`: Delete) on
+/// the focused input, as choosing it in the context menu does.
+#[cfg(feature = "dev")]
+pub(crate) fn press_edit_menu_role(
+    surface: &Rc<Surface>,
+    role: Option<nsh_core::desktop::MenuRole>,
+) -> Result<(), String> {
+    let Some(view) = focused(surface) else {
+        return Err("no text input is focused".into());
+    };
+    let Some(input) = input_of(&view) else {
+        return Err("the focused view is not a text input".into());
+    };
+    let action = context_menu_items(surface, &view, &input)
+        .into_iter()
+        .find_map(|item| match item {
+            crate::chrome::LocalItem::Item {
+                role: r,
+                enabled,
+                action,
+                ..
+            } if r == role => Some((enabled, action)),
+            _ => None,
+        });
+    match action {
+        Some((true, action)) => {
+            action(surface);
+            Ok(())
+        }
+        Some((false, _)) => Err(format!("menu role {role:?} is not enabled now")),
+        None => Err(format!("menu role {role:?} is not a text edit action")),
+    }
+}
+
+/// The focused or requested input's UTF-16 selection range.
+#[cfg(feature = "dev")]
+pub(crate) fn input_selection(surface: &Surface, id: NodeId) -> Option<(u32, u32)> {
+    let view = surface.mounter.borrow().views.get(id)?;
+    input_of(&view).map(|input| input.selection())
+}
+
 /// Runs `f` with the keyboard state's Shift, Ctrl and Alt as `modifiers`
 /// say (RichEdit reads them with `GetKeyState`): keys and clicks that do
 /// not come from the keyboard (the test agent's, a menu's) carry theirs.
