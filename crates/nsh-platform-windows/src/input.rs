@@ -2613,6 +2613,12 @@ fn pick(root: &NshView, x: f32, y: f32, items: bool) -> Option<Hit> {
     pick_in(root, x, y, items)
 }
 
+/// Picks the native target at root coordinates.
+#[cfg(feature = "dev")]
+pub(crate) fn pick_node(root: &NshView, x: f32, y: f32) -> Option<NodeId> {
+    pick(root, x, y, true).map(|hit| hit.view.id())
+}
+
 fn can_target_state(s: &ViewState) -> bool {
     !(s.style.hidden
         || s.concealed

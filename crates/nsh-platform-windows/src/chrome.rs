@@ -205,7 +205,7 @@ pub(crate) struct Chrome {
     app_menu: RefCell<Option<Arc<[MenuItem]>>>,
     /// The application menu shown: the app's, completed with the standard
     /// menus ([`nsh_core::desktop::menu_bar`]), titled in the current labels.
-    menu: RefCell<Option<Arc<[MenuItem]>>>,
+    pub(crate) menu: RefCell<Option<Arc<[MenuItem]>>>,
     /// The batch being applied sets the application menu after the window it
     /// opens: `Some(true)` with a menu, `Some(false)` to none.
     menu_coming: Cell<Option<bool>>,
@@ -2542,7 +2542,7 @@ fn item_text(action: &MenuAction, labels: &MenuLabels) -> Vec<u16> {
 /// showing them again are macOS's. Their items are left out, with a warning
 /// so the app knows why. `About` stays (the app hears it, and shows its own
 /// panel) and `Hide` minimizes the window.
-fn unsupported(role: Option<MenuRole>) -> bool {
+pub(crate) fn unsupported(role: Option<MenuRole>) -> bool {
     let skip = matches!(role, Some(MenuRole::HideOthers | MenuRole::ShowAll));
     // Once per role: menus are rebuilt and searched for shortcuts often.
     static WARNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -2985,6 +2985,13 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
     if let Some(entry) = entry {
         choose(surface, hwnd, entry.id, entry.role, None);
     }
+}
+
+/// An item of the main window's application menu was chosen (a development
+/// surface's).
+#[cfg(feature = "dev")]
+pub(crate) fn choose_app_menu(surface: &Rc<Surface>, id: u32, role: Option<MenuRole>) {
+    choose(surface, surface.hwnd(), id, role, None);
 }
 
 /// An item was chosen in window `hwnd` (its menu bar, a context menu it
