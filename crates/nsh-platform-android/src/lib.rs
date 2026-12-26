@@ -72,9 +72,9 @@ pub use nsh_engine::{
     Locale,
 };
 pub use presenting::{native_view, presenting_activity};
-pub use view::{AppView, SurfaceOptions};
 #[cfg(feature = "dev")]
 pub use surface::AndroidSurface;
+pub use view::{AppView, SurfaceOptions};
 
 /// The UI sets apps import ([`set_ui_sets`]; by default `nsh/base`).
 static UI_SETS: std::sync::RwLock<Option<Vec<nsh_core::element::Registry>>> =

@@ -162,7 +162,6 @@ impl Host {
             .and_then(|attachment| attachment.model.clone())
     }
 
-
     /// The display's density: pixels per point.
     pub(crate) fn density(&self) -> f32 {
         self.density.get()
