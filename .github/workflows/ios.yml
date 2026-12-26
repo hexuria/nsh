@@ -10,6 +10,9 @@ name: iOS
 # the dependencies' cache pull requests restore.
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.11.1]
   schedule:
     - cron: "40 */3 * * *"
   pull_request:

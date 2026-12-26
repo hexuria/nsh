@@ -11,6 +11,9 @@ name: macOS
 # every three hours when it moved.
 
 on:
+  # The fork tests its line on every push; upstream tests pull requests only.
+  push:
+    branches: [line/0.11.1]
   merge_group:
     types: [checks_requested]
   pull_request:
