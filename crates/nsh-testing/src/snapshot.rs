@@ -419,6 +419,7 @@ mod tests {
             max: Some(9.5),
             now: Some(2.25),
             text: Some("Value".into()),
+            ..Default::default()
         });
         let frame = Bounds::new(
             point(Points(1.5), Points(-2.0)),
@@ -598,6 +599,7 @@ mod tests {
                 MenuItem::Action(MenuAction {
                     id: 14,
                     label: "Quit".into(),
+                    subtitle: None,
                     shortcut: Some(Shortcut::parse("cmd+q", true).unwrap()),
                     enabled: true,
                     checked: Some(false),
