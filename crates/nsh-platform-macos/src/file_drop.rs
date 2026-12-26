@@ -1016,8 +1016,11 @@ fn split_test_urls(uris: Vec<String>) -> Result<DropUrls, String> {
     Ok(DropUrls { uris, links })
 }
 
+/// Drops `uris` at `at` (the event root's coordinates) on the view there
+/// that listens: whether one took them. The test agent's `dropFiles` comes
+/// here too.
 #[cfg(feature = "dev")]
-pub(crate) fn drop_test_urls(
+pub fn drop_test_urls(
     surface: &Surface,
     at: Point<Points>,
     uris: Vec<String>,
