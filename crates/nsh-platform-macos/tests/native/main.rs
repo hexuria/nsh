@@ -206,6 +206,8 @@ mod scroll_thumb_press;
 mod scrollbar_pinning;
 #[cfg(target_os = "macos")]
 mod scrollbar_selection;
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod secure_focus;
 #[cfg(target_os = "macos")]
 mod secure_keymap;
 #[cfg(target_os = "macos")]
@@ -510,6 +512,9 @@ fn main() {
                 fps_collapse::run();
             } else if std::env::var_os("NSH_SCALED_INPUT_CHECK_ONLY").is_some() {
                 scaled_input::run();
+            } else if std::env::var_os("NSH_SECURE_FOCUS_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                secure_focus::run();
             } else if std::env::var_os("NSH_SHAKE_INPUT_CHECK_ONLY").is_some() {
                 shake_input::run();
             } else if std::env::var_os("NSH_PAN_INPUT_CHECK_ONLY").is_some() {
