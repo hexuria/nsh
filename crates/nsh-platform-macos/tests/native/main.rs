@@ -12,6 +12,8 @@
 //! ```sh
 //! NSH_MOUNT_BENCH_ONLY=1 cargo test --release -p nsh-platform-macos --test native -- --ignored
 //! ```
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod agent_viewport;
 #[cfg(target_os = "macos")]
 mod app_appearance;
 #[cfg(target_os = "macos")]
@@ -315,6 +317,9 @@ fn main() {
                 caret_report::run();
             } else if std::env::var_os("NSH_CLOSED_POPUP_COORDS_CHECK_ONLY").is_some() {
                 closed_popup_coords::run();
+            } else if std::env::var_os("NSH_AGENT_VIEWPORT_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                agent_viewport::run();
             } else if std::env::var_os("NSH_LAYOUT_ANIMATION_BENCH").is_some() {
                 layout_animation_bench::run();
             } else if std::env::var_os("NSH_RGBA_PAGES_BENCH").is_some() {
