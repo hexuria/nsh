@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use jni::objects::GlobalRef;
 use nsh_testing::agent::Native;
 
-use crate::host::Host;
+use crate::{host::Host, text::Density};
 
 /// An Android surface a development host opened: its native driver,
 /// density, view and Java VM. The driver and the view are read-only handles
@@ -13,7 +13,7 @@ use crate::host::Host;
 #[non_exhaustive]
 pub struct AndroidSurface {
     host: Weak<Host>,
-    density: f32,
+    density: Density,
     view: GlobalRef,
     vm: *mut jni::sys::JavaVM,
 }
@@ -22,7 +22,7 @@ impl AndroidSurface {
     pub(crate) fn new(host: &Arc<Host>, vm: *mut jni::sys::JavaVM) -> AndroidSurface {
         AndroidSurface {
             host: Arc::downgrade(host),
-            density: host.density(),
+            density: host.shared_density(),
             view: host.view.clone(),
             vm,
         }
@@ -32,13 +32,13 @@ impl AndroidSurface {
     pub fn native(&self) -> Box<dyn Native> {
         Box::new(crate::agent::AndroidNative::new(
             self.host.clone(),
-            self.density,
+            self.density.clone(),
         ))
     }
 
-    /// The display's density: pixels per point.
+    /// The display's density now: pixels per point.
     pub fn density(&self) -> f32 {
-        self.density
+        self.density.get()
     }
 
     /// The surface's `NshView`, held by a global JNI reference.
