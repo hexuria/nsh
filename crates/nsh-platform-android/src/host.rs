@@ -39,6 +39,16 @@ use crate::{
     text::{AndroidTextEngine, Density},
 };
 
+#[cfg(feature = "dev")]
+struct SurfaceAttachmentSlot(Option<nsh_testing::agent::SurfaceAttachment>);
+
+// SAFETY: `connectDevServer` and `destroy` run on Android's UI thread (an
+// activity lifecycle call and the view call it makes), so the attachment's
+// guard is installed and dropped only there. Other threads lock the slot
+// only to clone its `model` Arc; they never inspect, move or drop the guard.
+#[cfg(feature = "dev")]
+unsafe impl Send for SurfaceAttachmentSlot {}
+
 pub(crate) struct Host {
     /// The `NshView`.
     pub(crate) view: GlobalRef,
@@ -136,9 +146,23 @@ pub(crate) struct Host {
     /// (`nsh test --attach`). Every batch and error goes to it.
     #[cfg(feature = "dev")]
     pub(crate) test_model: Mutex<Option<Arc<nsh_testing::agent::Model>>>,
+    /// What attached to this surface when it opened, and the model it keeps.
+    #[cfg(feature = "dev")]
+    surface: Mutex<SurfaceAttachmentSlot>,
 }
 
 impl Host {
+    /// The model of the tool attached to this surface, if it asked for one.
+    #[cfg(feature = "dev")]
+    fn surface_model(&self) -> Option<Arc<nsh_testing::agent::Model>> {
+        self.surface
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .as_ref()
+            .and_then(|attachment| attachment.model.clone())
+    }
+
     /// The display's density: pixels per point.
     pub(crate) fn density(&self) -> f32 {
         self.density.get()
@@ -261,6 +285,10 @@ impl Host {
         }
         // Stop the old engine first: its batches must not reach the new app.
         let web_generation = self.stop();
+        #[cfg(feature = "dev")]
+        if let Some(model) = self.surface_model() {
+            model.reset();
+        }
         *self.animation_queue.lock().expect("queue") = VecDeque::new();
         self.keymap
             .lock()
@@ -570,6 +598,10 @@ impl MountSink for Sink {
         if let Some(model) = &*host.test_model.lock().unwrap_or_else(|e| e.into_inner()) {
             model.apply(&batch);
         }
+        #[cfg(feature = "dev")]
+        if let Some(model) = host.surface_model() {
+            model.apply(&batch);
+        }
         host.flattener
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -693,6 +725,10 @@ impl MountSink for Sink {
     fn report(&self, error: &AppError) {
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.0.test_model.lock().unwrap_or_else(|e| e.into_inner()) {
+            model.error(error.to_string());
+        }
+        #[cfg(feature = "dev")]
+        if let Some(model) = self.0.surface_model() {
             model.error(error.to_string());
         }
         #[cfg(feature = "dev")]
@@ -909,6 +945,8 @@ extern "system" fn Java_com_longbridge_nsh_Native_create(
         dev: Mutex::new(None),
         #[cfg(feature = "dev")]
         test_model: Mutex::new(None),
+        #[cfg(feature = "dev")]
+        surface: Mutex::new(SurfaceAttachmentSlot(None)),
     });
     if let Some(making) = making {
         making.host = Some(host.clone());
@@ -1547,6 +1585,8 @@ extern "system" fn Java_com_longbridge_nsh_Native_destroy(
     // SAFETY: the handle came from `create` and Java drops it exactly once.
     let host = unsafe { Box::from_raw(handle as *mut Arc<Host>) };
     #[cfg(feature = "dev")]
+    drop(host.surface.lock().expect("surface").0.take());
+    #[cfg(feature = "dev")]
     drop(host.dev.lock().expect("dev").take());
     *host.answers.lock().expect("answers") = None;
     drop(host.engine.lock().expect("engine").take());
@@ -1720,6 +1760,12 @@ extern "system" fn Java_com_longbridge_nsh_Native_connectDevServer(
     };
     #[cfg(feature = "dev")]
     {
+        let Ok(vm) = env.get_java_vm() else {
+            return 0;
+        };
+        let surface = crate::surface::AndroidSurface::new(host, vm.get_java_vm_pointer());
+        host.surface.lock().expect("surface").0 =
+            nsh_testing::agent::surface_opened(&nsh_testing::agent::OpenedSurface::new(&surface));
         let session = crate::dev::DevSession::start(host.clone(), String::from(url));
         *host.dev.lock().expect("dev") = session;
         1
@@ -3862,6 +3908,10 @@ extern "system" fn Java_com_longbridge_nsh_Native_frame(
 ) {
     // SAFETY: Java passes its live handle.
     let host = unsafe { host(handle) };
+    #[cfg(feature = "dev")]
+    if let Some(model) = host.surface_model() {
+        model.frame();
+    }
     if let Some(control) = host.control() {
         control.frame();
     }

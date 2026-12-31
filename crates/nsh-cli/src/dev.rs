@@ -676,15 +676,17 @@ impl DevSession {
 
     /// Tells a Rust app's Linux development host whether the app may make
     /// a web view: by its bundle (`bundle`), or as `nsh.json` keeps
-    /// `webview` ([`crate::rust_app::set_dev_bundle_web_view`]).
+    /// `webview`, and none when it excludes it
+    /// ([`crate::rust_app::set_dev_bundle_web_view`]).
     fn note_web_view(&self, bundle: bool) {
-        let kept = || {
-            // The build has already read the manifest; this only keeps the
-            // host's earlier webview decision in step with it when it can.
-            crate::package::read_config(&self.entry)
-                .is_ok_and(|c| c.features.iter().any(|f| f == "webview"))
-        };
-        crate::rust_app::set_dev_bundle_web_view(bundle || kept());
+        // The build has already read the manifest; this only keeps the
+        // host's earlier webview decision in step with it when it can.
+        let features = crate::package::read_config(&self.entry)
+            .map(|c| c.features)
+            .unwrap_or_default();
+        crate::rust_app::set_dev_bundle_web_view(
+            !features.is_excluded("webview") && (bundle || features.is_included("webview")),
+        );
     }
 
     /// What the line of a good build says after its path: its sizes (`code`

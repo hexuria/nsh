@@ -397,7 +397,7 @@ enum InsertionScroll {
 }
 
 /// The native side of an input view ([`crate::view::ViewState::input`]).
-pub(crate) struct InputState {
+pub struct InputState {
     editor: RefCell<Editor>,
     /// Retains a manager when available for cleanup after editor detachment.
     undo_manager: RefCell<Option<Retained<NSUndoManager>>>,
@@ -3025,6 +3025,10 @@ fn with_focused<R>(
             (area, area.ivars().get().cloned())
         } else if let Some(editor) = object.downcast_ref::<FieldEditor>() {
             (editor, field_ctx(editor))
+        } else if let Some(editor) = object.downcast_ref::<NSTextView>() {
+            // A secure field uses AppKit's own editor, not `FieldEditor`;
+            // its delegate is still the field being edited.
+            (editor, text_view_field_ctx(editor))
         } else {
             return Err("no input of the app has the focus".into());
         };
@@ -3048,7 +3052,7 @@ pub(crate) fn taken_out(window: &objc2_app_kit::NSWindow) -> Option<NshView> {
 
 /// The input that has the keyboard focus, if one of the app's has it.
 #[cfg(feature = "dev")]
-pub(crate) fn test_focused(window: &objc2_app_kit::NSWindow) -> Option<nsh_core::NodeId> {
+pub fn test_focused(window: &objc2_app_kit::NSWindow) -> Option<nsh_core::NodeId> {
     with_focused(window, |_, cx| cx.get().map(|(_, view, _)| view.id()))
         .ok()
         .flatten()
@@ -3277,11 +3281,16 @@ fn field_ctx_of(object: &AnyObject) -> Option<Ctx> {
     }
 }
 
-/// The input of the field `editor` edits (its delegate, while it edits).
-fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+/// The input a text view edits for a field (its delegate, while it edits).
+fn text_view_field_ctx(editor: &NSTextView) -> Option<Ctx> {
     let delegate = editor.delegate()?;
     let object: &AnyObject = ProtocolObject::as_ref(&*delegate);
     field_ctx_of(object)
+}
+
+/// The input of the field `editor` edits (its delegate, while it edits).
+fn field_ctx(editor: &FieldEditor) -> Option<Ctx> {
+    text_view_field_ctx(editor)
 }
 
 /// The input of the field that owns `cell`.
@@ -4411,6 +4420,20 @@ fn current_context() -> Option<Retained<CGContext>> {
 }
 
 impl InputState {
+    /// How many characters a secure input holds; `None` when it shows
+    /// its text.
+    pub fn masked_len(&self) -> Option<usize> {
+        self.config
+            .borrow()
+            .secure
+            .then(|| self.editor.borrow().text().chars().count())
+    }
+
+    /// The input's plain text.
+    pub fn plain_text(&self) -> String {
+        self.editor.borrow().text()
+    }
+
     fn clear_undo(&self, editor: &Editor) {
         let fallback = self.undo_manager.borrow().clone();
         if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
@@ -6348,6 +6371,13 @@ pub(crate) fn pad_contains(view: &NSView, point: NSPoint) -> bool {
     true
 }
 
+/// Whether `hit` is `input`'s pad or inside it. A lifted pad is hosted
+/// outside the input's own view, so such a hit is not a descendant of
+/// that view even though the input owns it.
+pub fn pad_owns(input: &InputState, hit: &NSView) -> bool {
+    hit.isDescendantOf(&input.pad)
+}
+
 /// The 2D transform from `view`'s content space to `host`'s: frames,
 /// transforms and the scroll offsets and zooms of the containers between
 /// them, composed as a row-vector projective matrix (`[x y 1] · m`).
@@ -6652,7 +6682,7 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
 
 /// `focus()`. A field a modal covers does not take it: what the user types
 /// would go into a field they cannot see or press.
-pub(crate) fn focus(view: &NshView) {
+pub fn focus(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input
         && !input.covered()
@@ -6989,7 +7019,7 @@ pub(crate) fn needs_live_bounds(surface: &Surface, view: &NshView) -> bool {
 }
 
 /// Whether an input under `root` has its window's keyboard focus.
-pub(crate) fn editing_in(root: &NshView) -> bool {
+pub fn editing_in(root: &NshView) -> bool {
     edited_in(root).is_some()
 }
 

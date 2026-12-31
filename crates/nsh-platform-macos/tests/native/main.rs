@@ -12,6 +12,8 @@
 //! ```sh
 //! NSH_MOUNT_BENCH_ONLY=1 cargo test --release -p nsh-platform-macos --test native -- --ignored
 //! ```
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod agent_viewport;
 #[cfg(target_os = "macos")]
 mod app_appearance;
 #[cfg(target_os = "macos")]
@@ -204,6 +206,8 @@ mod scroll_thumb_press;
 mod scrollbar_pinning;
 #[cfg(target_os = "macos")]
 mod scrollbar_selection;
+#[cfg(all(target_os = "macos", feature = "dev"))]
+mod secure_focus;
 #[cfg(target_os = "macos")]
 mod secure_keymap;
 #[cfg(target_os = "macos")]
@@ -315,6 +319,9 @@ fn main() {
                 caret_report::run();
             } else if std::env::var_os("NSH_CLOSED_POPUP_COORDS_CHECK_ONLY").is_some() {
                 closed_popup_coords::run();
+            } else if std::env::var_os("NSH_AGENT_VIEWPORT_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                agent_viewport::run();
             } else if std::env::var_os("NSH_LAYOUT_ANIMATION_BENCH").is_some() {
                 layout_animation_bench::run();
             } else if std::env::var_os("NSH_RGBA_PAGES_BENCH").is_some() {
@@ -505,6 +512,9 @@ fn main() {
                 fps_collapse::run();
             } else if std::env::var_os("NSH_SCALED_INPUT_CHECK_ONLY").is_some() {
                 scaled_input::run();
+            } else if std::env::var_os("NSH_SECURE_FOCUS_CHECK_ONLY").is_some() {
+                #[cfg(feature = "dev")]
+                secure_focus::run();
             } else if std::env::var_os("NSH_SHAKE_INPUT_CHECK_ONLY").is_some() {
                 shake_input::run();
             } else if std::env::var_os("NSH_PAN_INPUT_CHECK_ONLY").is_some() {

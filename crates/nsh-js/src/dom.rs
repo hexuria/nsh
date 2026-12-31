@@ -10168,6 +10168,36 @@ mod tests {
         assert_eq!(values(&host), ["12"]);
     }
 
+    /// A handler that writes the refused text and then the old one back in
+    /// one batch gives the input its `value` again, bound or spread, though it
+    /// is the value set last: the user's edit is what the input shows. What
+    /// the input's other props read is not given again.
+    #[test]
+    fn an_input_takes_its_old_value_back_after_a_refused_edit() {
+        for made in [
+            "const input = element('input'); bindProp(input, 'value', () => text()); \
+             bindProp(input, 'testID', id); prop(input, 'onChange', refuse);",
+            "spread(element('input'), { get value() { return text(); }, \
+             get testID() { return id(); }, onChange: refuse });",
+        ] {
+            let host = Host::new().unwrap();
+            host.eval_source(&format!(
+                r#"
+                import {{ batch, signal }} from "nsh";
+                import {{ bindProp, element, prop, spread }} from "nsh:rt";
+                const text = signal("12");
+                const id = () => (text(), "same");
+                const refuse = () => batch(() => {{ text.set("12x"); text.set("12"); }});
+                {made}
+                "#
+            ))
+            .unwrap();
+            assert_eq!(values(&host), ["12"], "{made}");
+            edit(&host, "12x", 1);
+            assert_eq!(values(&host), ["12"], "{made}");
+        }
+    }
+
     /// An input (node 2) that `props`, an expression, are spread on, which
     /// read the signals `code` ("12") and `hint`.
     fn spread_input(props: &str) -> Host {

@@ -59,6 +59,8 @@ struct State {
     /// A test session's model of the app, for every surface from now on.
     #[cfg(feature = "dev")]
     test_model: Option<std::sync::Arc<nsh_testing::agent::Model>>,
+    #[cfg(feature = "dev")]
+    observer_model: Option<std::sync::Arc<nsh_testing::agent::Model>>,
 }
 
 impl AppView {
@@ -88,6 +90,8 @@ impl AppView {
                     dev: None,
                     #[cfg(feature = "dev")]
                     test_model: None,
+                    #[cfg(feature = "dev")]
+                    observer_model: None,
                 }),
             }),
         }
@@ -443,6 +447,10 @@ impl Inner {
         };
         let mut state = this.state.borrow_mut();
         if let Some(surface) = &state.surface {
+            #[cfg(feature = "dev")]
+            if let Some(model) = &state.observer_model {
+                model.reset();
+            }
             return surface.reload(app);
         }
         let mtm = this.container.mtm();
@@ -466,6 +474,8 @@ impl Inner {
         surface.set_host_fonts(state.fonts.clone());
         #[cfg(feature = "dev")]
         surface.set_test_model(state.test_model.clone());
+        #[cfg(feature = "dev")]
+        surface.set_observer_model(state.observer_model.clone());
         let weak: Weak<Inner> = Rc::downgrade(this);
         surface.on_app_error(move |error| {
             if let Some(inner) = weak.upgrade() {
@@ -520,6 +530,15 @@ impl Inner {
             surface.set_test_model(Some(model.clone()));
         }
         state.test_model = Some(model);
+    }
+
+    #[cfg(feature = "dev")]
+    pub(crate) fn set_observer_model(&self, model: std::sync::Arc<nsh_testing::agent::Model>) {
+        let mut state = self.state.borrow_mut();
+        if let Some(surface) = &state.surface {
+            surface.set_observer_model(Some(model.clone()));
+        }
+        state.observer_model = Some(model);
     }
 
     /// `f` with the running app's mounter.

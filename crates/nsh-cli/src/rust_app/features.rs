@@ -241,9 +241,25 @@ pub(crate) fn clear_current() {
 
 /// The app's own Rust code may make a web view: a source file under one
 /// of its crates' directories spells `WebView` or `web_view`. Its runner
-/// keeps `webview` then, as no bundle import tells about it (#2377).
+/// keeps `webview` then, as no bundle import tells about it (#2377), unless
+/// `nsh.json` excludes it ([`excludes_web_view`]).
 pub(crate) fn may_make_web_view(app: &RustApp) -> bool {
-    rust_code_use(app).web_view
+    !excludes_web_view(app) && rust_code_use(app).web_view
+}
+
+/// Whether the app's `nsh.json` excludes `webview` (`"features": {
+/// "exclude": ["webview"] }`). A manifest that does not read excludes
+/// nothing here: the command that builds from it reports why.
+pub(super) fn excludes_web_view(app: &RustApp) -> bool {
+    #[derive(Default, serde::Deserialize)]
+    struct Manifest {
+        #[serde(default)]
+        features: crate::native_features::FeaturesConfig,
+    }
+    nsh_bundler::app_dir::read(&app.dir.join("nsh.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Manifest>(&text).ok())
+        .is_some_and(|m| m.features.is_excluded("webview"))
 }
 
 /// What the app's own Rust code may use that no bundle import tells

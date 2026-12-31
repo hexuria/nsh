@@ -74,7 +74,7 @@ struct HeldDrag {
 }
 
 /// The surface the agent acts on, by key (its calls must be `Send`).
-pub(crate) struct MacNative {
+pub struct MacNative {
     key: u64,
     /// The last left button press, which the next one may follow.
     last_click: Mutex<Option<Click>>,
@@ -85,7 +85,8 @@ pub(crate) struct MacNative {
 }
 
 impl MacNative {
-    pub(crate) fn new(key: u64) -> Self {
+    /// The driver for the surface with `key`.
+    pub fn new(key: u64) -> Self {
         MacNative {
             key,
             last_click: Mutex::new(None),
@@ -641,7 +642,7 @@ impl Native for MacNative {
     }
 
     fn viewport(&self) -> Size<Points> {
-        self.on_main(|_, window| {
+        self.on_window(shown(self.target()), |_, window| {
             let size = window.contentView().map(|v| v.frame().size);
             size.map_or(Size::new(Points(0.0), Points(0.0)), |s| {
                 Size::new(Points(s.width as f32), Points(s.height as f32))
